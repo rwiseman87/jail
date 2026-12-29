@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.py[cod]
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.pytest-tmp/
+dist/
+
+# Local jail state during development (JAIL_HOME) and scratch mount dirs
+.jail-dev/
+.jail-scratch/
+
+# Staging dir used by scripts/update-pi-lock.sh
+src/jail/image/.staging.*
+
+# Linux venv created by uv inside the jail sandbox (UV_PROJECT_ENVIRONMENT)
+.venv-jail/

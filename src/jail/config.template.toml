@@ -1,0 +1,57 @@
+# jail configuration. See README.md in the jail repo for the full reference.
+version = 2
+image = "jail:latest"
+default_project = "default"
+# What bare `jail` and `jail run` launch: "pi" or "claude".
+# `jail pi` and `jail claude` pick one explicitly.
+default_agent = "pi"
+
+[network]
+# Only "open" is supported today: the sandbox can reach the internet and any
+# service on this Mac's loopback through host.docker.internal.
+mode = "open"
+
+[image_build]
+# Extra Debian packages baked into the image. Run `jail build` after changing.
+extra_packages = []
+
+# Model servers, for every project and both agents (`jail endpoint add`). pi
+# gets each as a provider at <url>/v1; Claude Code gets the one it uses as its
+# API endpoint at <url>. `key` names the host variable holding the key, never
+# the key itself. Without `model`, both agents use whatever the server has
+# loaded. This one is Unsloth Studio on this Mac.
+[endpoints.custom]
+url = "http://host.docker.internal:8888"
+key = "UNSLOTH_API_KEY"
+
+[projects.default]
+# `jail run` always mounts the current dir read/write for that run.
+# Mounts listed here are added on every run: work dirs with
+# `jail mount add PATH`, reference dirs with `--ro`.
+mounts = []
+# Host env var names forwarded into the container for both agents, for keys
+# that nothing above names (for example pi's built-in providers). jail stops
+# if one is unset. Endpoint and MCP server keys don't go here: jail forwards
+# those itself.
+pass_env = []
+# Non-secret env vars set in the container, e.g. GIT_AUTHOR_NAME.
+env = {}
+resources = { memory = "8g", cpus = 4, pids = 512 }
+
+[projects.default.pi]
+# The endpoint pi starts on: a name under [endpoints], or "account" for pi's
+# own sign-in and providers. pi can still switch to any endpoint with /model.
+# `jail pi --endpoint NAME` overrides this for one run.
+endpoint = "custom"
+# Forwarded only when this project runs pi, e.g. ["ANTHROPIC_API_KEY"] for
+# pi's built-in Anthropic provider. Keeping it out of Claude Code runs matters:
+# Claude Code prefers ANTHROPIC_API_KEY over your sign-in and endpoint keys.
+pass_env = []
+
+[projects.default.claude]
+# The endpoint Claude Code uses: a name under [endpoints], or "account" for its
+# own sign-in (/login inside the sandbox, or CLAUDE_CODE_OAUTH_TOKEN).
+# `jail claude --endpoint NAME` overrides this for one run.
+endpoint = "account"
+# Forwarded only when this project runs Claude Code.
+pass_env = []

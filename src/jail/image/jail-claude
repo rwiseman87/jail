@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# jail's Claude Code launcher: `jail-claude [claude args]` runs `claude` with
+# the same arguments, after picking the model an endpoint serves.
+#
+# When the arguments include `--settings ENDPOINT_FILE` and that file sets
+# ANTHROPIC_BASE_URL but not ANTHROPIC_MODEL, this asks the endpoint's
+# `GET /v1/models` (with the file's apiKeyHelper key) and exports Claude Code's
+# model variables for the model it serves. Servers that flag models as
+# `loaded` (Unsloth Studio) count only loaded ones. Values the endpoint file
+# sets still win: Claude Code prefers settings `env` over the environment.
+#
+# Root-owned on the image's read-only root filesystem.
+set -euo pipefail
+
+readonly MODEL_VARS=(
+  ANTHROPIC_MODEL
+  ANTHROPIC_DEFAULT_OPUS_MODEL
+  ANTHROPIC_DEFAULT_SONNET_MODEL
+  ANTHROPIC_DEFAULT_HAIKU_MODEL
+  CLAUDE_CODE_SUBAGENT_MODEL
+)
+
+settings=""
+args=("$@")
+for ((i = 0; i + 1 < ${#args[@]}; i++)); do
+  if [[ "${args[i]}" == "--settings" ]]; then
+    settings="${args[i + 1]}"
+    break
+  fi
+done
+
+discover() {
+  local file="$1" base helper key listing model url
+  # A file jq can't read is left for Claude Code's own settings check to report.
+  base=$(jq -r '.env.ANTHROPIC_BASE_URL // empty' "${file}" 2>/dev/null) || return 0
+  [[ -n "${base}" ]] || return 0
+  jq -e '.env.ANTHROPIC_MODEL // empty | length > 0' "${file}" >/dev/null 2>&1 && return 0
+  helper=$(jq -r '.apiKeyHelper // empty' "${file}" 2>/dev/null) || return 0
+  key=""
+  if [[ -n "${helper}" ]]; then
+    key=$(sh -c "${helper}" 2>/dev/null || true)
+  fi
+  url="${base%/}/v1/models"
+  if [[ -n "${key}" ]]; then
+    # On stdin, so the key never appears on curl's command line.
+    listing=$(curl -fsS --max-time 5 -H @- "${url}" <<<"Authorization: Bearer ${key}" \
+      2>/dev/null || true)
+  else
+    listing=$(curl -fsS --max-time 5 "${url}" 2>/dev/null || true)
+  fi
+  # The first loaded model; every listed model counts when none is flagged.
+  model=$(jq -r '
+    [.data // [] | .[] | select(.id | type == "string")] as $models
+    | if any($models[]; .loaded | type == "boolean")
+      then [$models[] | select(.loaded == true)] else $models end
+    | .[0].id // empty' <<<"${listing}" 2>/dev/null || true)
+  if [[ -z "${model}" ]]; then
+    echo "jail: no loaded model at ${url}; set ANTHROPIC_MODEL in ${file}" >&2
+    return 0
+  fi
+  for var in "${MODEL_VARS[@]}"; do
+    export "${var}=${model}"
+  done
+}
+
+if [[ -n "${settings}" && -f "${settings}" ]]; then
+  discover "${settings}"
+fi
+exec claude "$@"
