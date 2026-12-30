@@ -8,10 +8,9 @@ import pytest
 import tomlkit
 
 from jail.config import (
-    ClaudeSettings,
+    AgentSettings,
     ConfigError,
     Mount,
-    PiSettings,
     add_mount,
     add_project,
     load_config,
@@ -28,7 +27,7 @@ def test_template_and_per_agent_pass_env() -> None:
     config = validate_document(tomlkit.parse(TEMPLATE))
     assert (config.default_project, config.default_agent) == ("default", "pi")
     project = config.project("default").model_copy(
-        update={"pi": PiSettings(pass_env=["PI_KEY"]), "claude": ClaudeSettings(pass_env=["C"])}
+        update={"pi": AgentSettings(pass_env=["PI_KEY"]), "claude": AgentSettings(pass_env=["C"])}
     )
     assert project.pass_env_for("pi") == ["PI_KEY"]
     assert project.pass_env_for(None) == ["PI_KEY", "C"]
@@ -62,12 +61,12 @@ def test_edits_keep_comments_and_refuse_invalid_results(tmp_path: Path) -> None:
     doc = tomlkit.parse(path.read_text())
     add_mount(doc, "default", Mount(path="/x/y", mode="ro"))
     add_project(doc, "work")
-    set_agent_settings(doc, "work", "claude", ClaudeSettings(endpoint="custom", pass_env=["B"]))
-    set_agent_settings(doc, "work", "pi", PiSettings())  # all defaults: no table written
+    set_agent_settings(doc, "work", "claude", AgentSettings(endpoint="custom", pass_env=["B"]))
+    set_agent_settings(doc, "work", "pi", AgentSettings())  # all defaults: no table written
     write_document(path, doc)
     config = load_config(path)
     assert config.project("default").mounts == [Mount(path="/x/y", mode="ro")]
-    assert config.project("work").claude == ClaudeSettings(endpoint="custom", pass_env=["B"])
+    assert config.project("work").claude == AgentSettings(endpoint="custom", pass_env=["B"])
     assert TEMPLATE_COMMENT in path.read_text()
     assert "[projects.work.pi]" not in path.read_text()
 

@@ -6,43 +6,18 @@ called through this module, so one patch reaches every caller.
 
 from __future__ import annotations
 
-import os
 import sys
 from collections.abc import Callable, Mapping
-from importlib.resources import files
-from pathlib import Path
 from typing import Any
 
 import click
 
-from jail.agents import specs
-from jail.agents.base import AgentError, AgentSpec
-from jail.config import Config, ConfigError, Endpoint, Project, load_config
-from jail.docker import DockerError
-from jail.fsutil import (
-    UnsafePathError,
-    atomic_write_text,
-    ensure_private_dir,
-    require_not_dir,
-    require_within,
-)
-from jail.hostenv import MissingEnvError
+from jail.agents.base import AgentSpec
+from jail.config import Config, Endpoint, Project, load_config
 from jail.interactive import Prompter, QuestionaryPrompter
-from jail.mcp import McpError
-from jail.mounts import MountError
+from jail.ops import DOMAIN_ERRORS
+from jail.ops.settings import init_config as ops_init_config
 from jail.paths import Environment
-from jail.sessions import SessionError
-
-DOMAIN_ERRORS = (
-    ConfigError,
-    MountError,
-    MissingEnvError,
-    DockerError,
-    McpError,
-    AgentError,
-    UnsafePathError,
-    SessionError,
-)
 
 
 class JailGroup(click.Group):
@@ -64,44 +39,20 @@ def project_option[F: Callable[..., Any]](func: F) -> F:
     )(func)
 
 
-def resolve_project(env: Environment, config: Config, option: str | None) -> tuple[str, Project]:
+def resolve_project(
+    env: Environment, option: str | None, config: Config | None = None
+) -> tuple[str, Project]:
+    """The project a command acts on: -P, then $JAIL_PROJECT, then default_project.
+
+    Pass config when the caller has it already loaded.
+    """
+    config = config or load(env)
     name = option or env.project_override or config.default_project
     return name, config.project(name)
 
 
 def load(env: Environment) -> Config:
     return load_config(env.paths.config_file)
-
-
-def create_project_state(env: Environment, name: str) -> None:
-    """Create the project's private home, where the shared skills dir is mounted in it,
-    and the agents' links to that.
-    """
-    paths = env.paths
-    home = paths.project_home(name)
-    ensure_private_dir(paths.skills_dir)
-    ensure_private_dir(paths.project_dir(name))
-    ensure_private_dir(home)
-    shared = paths.shared_skills_dir(name)
-    require_within(shared, home)
-    shared.mkdir(parents=True, exist_ok=True)
-    # The context bundle is mounted over this file; an empty one keeps Docker from
-    # creating it, root-owned, itself.
-    mount_point = paths.context_mount_point(name)
-    require_within(mount_point, home)
-    require_not_dir(mount_point)
-    mount_point.parent.mkdir(parents=True, exist_ok=True)
-    if not mount_point.is_file():
-        mount_point.touch()
-    for spec in specs():
-        if spec.shared_skills_link is None:
-            continue
-        link = home / spec.shared_skills_link
-        if not link.exists() and not link.is_symlink():
-            require_within(link.parent, home)
-            link.parent.mkdir(parents=True, exist_ok=True)
-            # Relative, so it resolves both on the host and inside the sandbox.
-            link.symlink_to(Path(os.path.relpath(shared, link.parent)))
 
 
 def agent_endpoints(
@@ -124,14 +75,7 @@ def agent_endpoints(
 
 def init_config(env: Environment) -> None:
     """Write the starter config and create the default project."""
-    path = env.paths.config_file
-    if path.exists():
-        raise ConfigError(f"config already exists at {path}")
-    template = (files("jail") / "config.template.toml").read_text(encoding="utf-8")
-    ensure_private_dir(env.paths.home)
-    atomic_write_text(path, template)
-    create_project_state(env, load(env).default_project)
-    click.echo(f"wrote {path}")
+    click.echo(f"wrote {ops_init_config(env)}")
 
 
 def prompts_allowed() -> bool:

@@ -15,11 +15,10 @@ from typing import Any, Literal
 
 import click
 
-from jail.agents import REGISTRY, image_file_names, specs
+from jail.agents import REGISTRY, specs
 from jail.agents.base import AgentSpec, LaunchContext
 from jail.cli import common
 from jail.cli.manage import run_wizard
-from jail.cli.mcp import import_definition
 from jail.config import (
     ACCOUNT_ENDPOINT,
     AGENTS,
@@ -28,10 +27,7 @@ from jail.config import (
     Endpoint,
     Mount,
     Project,
-    add_mount,
     is_reserved_env,
-    read_document,
-    write_document,
 )
 from jail.context import write_context
 from jail.docker import (
@@ -39,13 +35,10 @@ from jail.docker import (
     RunPlan,
     build_run_argv,
     container_logs,
-    context_hash,
+    container_name,
     docker_available,
     exec_docker,
-    image_labels,
-    image_problems,
     new_name_suffix,
-    read_image_files,
     remove_container,
     uv_volume_name,
 )
@@ -68,16 +61,13 @@ from jail.mounts import (
     resolve_mount,
     resolve_mounts,
 )
+from jail.ops.image import image_status
+from jail.ops.mcp import import_definition
+from jail.ops.projects import add_project_mount, create_project_state
+from jail.ops.sessions import bind_session_name, named_session, session_by_id
 from jail.paths import Environment
-from jail.runs import RunRecord, new_run_id, now_iso, save_run, write_run_log
-from jail.sessions import (
-    NamedSession,
-    SessionError,
-    lookup_named,
-    save_named,
-    validate_name,
-)
-from jail.sessions import now_iso as session_now_iso
+from jail.runs import RunRecord, new_run_id, save_run, write_run_log
+from jail.sessions import SessionError, SessionInfo, now_iso, validate_name
 
 # `jail run` and bare `jail`: the config's default_agent.
 DEFAULT_AGENT: Literal["default"] = "default"
@@ -86,10 +76,7 @@ DEFAULT_AGENT: Literal["default"] = "default"
 def _preflight(env: Environment, config: Config) -> None:
     if not docker_available():
         raise DockerError("cannot reach the Docker daemon; is Docker Desktop running?")
-    fingerprint = context_hash(
-        read_image_files(image_file_names()), config.image_build.extra_packages, env.uid, env.gid
-    )
-    problems = image_problems(image_labels(config.image), fingerprint, env.uid, env.gid)
+    _, problems = image_status(env, config)
     if problems:
         raise DockerError(f"{config.image}: {'; '.join(problems)}; run `jail build`")
 
@@ -140,10 +127,8 @@ def _plan_mounts(
         elif answer == "ro":
             mode = "ro"
         elif answer == "add":
-            doc = read_document(env.paths.config_file)
-            add_mount(doc, name, Mount(path=str(Path(os.path.realpath(start)))))
-            write_document(env.paths.config_file, doc)
-            configured.append(resolve_mount(Mount(path=str(start)), env.host_home, env.paths.home))
+            mount = add_project_mount(env, name, str(start))
+            configured.append(resolve_mount(mount, env.host_home, env.paths.home))
     return plan_start(configured, start, env.host_home, env.paths.home, mode)
 
 
@@ -169,14 +154,15 @@ def _load_mcp_definition(
         )
         if prompter is None or not prompter.confirm(question, True):
             raise problem
-        target = env.paths.mcp_definition(name)
-        import_definition(env, spec, source, target, replace=False, project=name)
+        imported, target = import_definition(env, spec, source, replace=False, project=name)
+        click.echo(f"imported {imported} MCP server(s) into {target}")
         definition = load_project_definition(env.paths, name)
     return definition
 
 
 def _launch(
     env: Environment,
+    *,
     project_name: str | None,
     extra_mounts: Sequence[str],
     workdir: Path | None,
@@ -186,13 +172,17 @@ def _launch(
     prompter: Prompter | None,
     endpoint: str | None = None,
     session_name: str | None = None,
+    new_session: bool = False,
+    run_id: str | None = None,
+    resume_id: str | None = None,
+    continue_session: bool = False,
 ) -> None:
     """Start the sandbox running an agent, or bash when agent is None (`jail shell`)."""
     if prompter is not None and project_name is None and env.project_override is None:
         project_name = _choose_project_interactively(env, prompter)
     config = common.load(env)
-    name, project = common.resolve_project(env, config, project_name)
-    spec = REGISTRY[config.default_agent] if isinstance(agent, str) else agent
+    name, project = common.resolve_project(env, project_name, config)
+    spec = REGISTRY[config.default_agent] if agent == DEFAULT_AGENT else agent
     definition = _load_mcp_definition(env, name, prompter, dry_run)
     if definition is not None:
         definition, skipped = without_unset(definition, env.host_env)
@@ -232,33 +222,43 @@ def _launch(
         endpoint_files.append((each, offered, selected))
     for left, key in left_out.items():
         click.echo(f"jail: leaving out endpoint {left}: {key} not set", err=True)
-    named_entry: NamedSession | None = None
-    before_ids: set[tuple[str, str]] = set()
-    if session_name is not None:
-        if spec is None:
-            raise SessionError("--session is only for an agent run")
+    session_flags = [
+        flag
+        for flag, given in (
+            ("--session", session_name is not None),
+            ("--new-session", new_session),
+            ("--resume", resume_id is not None),
+            ("--continue", continue_session),
+        )
+        if given
+    ]
+    if len(session_flags) > 1:
+        raise SessionError(f"{' and '.join(session_flags)} cannot be used together")
+    if session_flags and spec is None:
+        raise SessionError(f"{session_flags[0]} is only for an agent run")
+    # With --session: the session the name points to, or None to bind it after the run.
+    named: SessionInfo | None = None
+    before_ids: set[str] = set()
+    if session_name is not None and spec is not None:
         validate_name(session_name)
-        named_entry = lookup_named(env.paths.project_dir(name), session_name, spec.name)
-        before_ids = {(s.agent, s.id) for s in spec.sessions(env.paths, name)}
+        named = named_session(env, name, session_name, spec.name)
+        before_ids = {s.id for s in spec.sessions(env.paths, name)}
     if spec is None:
         command: tuple[str, ...] = ("bash",)
     else:
         context = LaunchContext(env, name, project, definition, run_endpoint)
-        if session_name is not None and named_entry is not None:
-            target_session = next(
-                (s for s in spec.sessions(env.paths, name) if s.id == named_entry.session_id),
-                None,
-            )
-            if target_session is None:
-                raise SessionError(
-                    f"named session {session_name!r} points to a missing {spec.name} session "
-                    f"({named_entry.session_id})"
-                )
-            session_args: tuple[str, ...] = spec.resume_session_args(context, target_session)
+        if named is not None:
+            session_args: tuple[str, ...] = spec.resume_session_args(context, named)
+        elif resume_id is not None:
+            resumed = session_by_id(env, name, spec.name, resume_id)
+            session_args = spec.resume_session_args(context, resumed)
+        elif continue_session:
+            session_args = spec.session_args("continue")
         else:
             ask_session = (
                 prompter is not None
                 and session_name is None
+                and not new_session
                 and not agent_args
                 and spec.has_sessions(env.paths, name, start_dir)
             )
@@ -274,7 +274,7 @@ def _launch(
     if definition is not None:
         extra_vars |= {v for a in agents for v in definition.env_vars_for(a)}
     extra_names = sorted(v for v in extra_vars - set(pass_values) if not is_reserved_env(v))
-    run_id = new_run_id()
+    run_id = run_id or new_run_id()
     plan = RunPlan(
         image=config.image,
         project=name,
@@ -293,7 +293,6 @@ def _launch(
         command=command,
         name_suffix=new_name_suffix(),
         run_id=run_id,
-        recorded=True,
         skills_dir=env.paths.skills_dir,
         context_file=env.paths.context_file(name),
     )
@@ -304,8 +303,8 @@ def _launch(
         click.echo(shlex.join(argv))
         return
     _preflight(env, config)
-    common.create_project_state(env, name)
-    container = f"jail-{name}-{plan.name_suffix}"
+    create_project_state(env, name)
+    container = container_name(plan)
     record = RunRecord(
         id=run_id,
         started_at=now_iso(),
@@ -329,37 +328,23 @@ def _launch(
                 each.write_endpoints(env.paths, name, offered, selected)
             write_context(env.paths, name)
             save_run(env.paths.home, record)
-            started = False
+            # 130 (interrupted) unless exec_docker returns.
+            exit_code, result = 130, None
             try:
-                started = True
                 result = exec_docker(argv, {**env.host_env, **pass_values})
                 exit_code = 0 if result is None else int(result)
             finally:
                 record.finished_at = now_iso()
-                record.exit_code = locals().get("exit_code", 130)
-                if started and isinstance(locals().get("result"), int):
+                record.exit_code = exit_code
+                if isinstance(result, int):
                     captured = container_logs(container)
                     if captured:
                         write_run_log(env.paths.home, run_id, captured)
                     remove_container(container)
-                if session_name is not None and spec is not None and named_entry is None:
-                    new = [
-                        s
-                        for s in spec.sessions(env.paths, name)
-                        if (s.agent, s.id) not in before_ids
-                    ]
+                if session_name is not None and spec is not None and named is None:
+                    new = [s for s in spec.sessions(env.paths, name) if s.id not in before_ids]
                     if new:
-                        chosen = new[0]
-                        save_named(
-                            env.paths.project_dir(name),
-                            session_name,
-                            NamedSession(
-                                name=session_name,
-                                agent=spec.name,
-                                session_id=chosen.id,
-                                created_at=session_now_iso(),
-                            ),
-                        )
+                        bind_session_name(env, name, session_name, new[0])
                 save_run(env.paths.home, record)
     except ProjectLockError as exc:
         raise DockerError(str(exc)) from None
@@ -384,16 +369,35 @@ def _run_options[F: Callable[..., Any]](func: F) -> F:
     return common.project_option(func)
 
 
-def _session_option[F: Callable[..., Any]](func: F) -> F:
-    return click.option(
+def _run_id_option[F: Callable[..., Any]](func: F) -> F:
+    return click.option("--run-id", hidden=True, help="Use this id for the run record.")(func)
+
+
+def _agent_options[F: Callable[..., Any]](func: F) -> F:
+    """--endpoint and the session options, which only agent runs take."""
+    func = click.option(
+        "--resume",
+        "resume_id",
+        metavar="ID",
+        help="Resume the saved session with this id (see `jail session list`), without asking.",
+    )(func)
+    func = click.option(
+        "--continue",
+        "continue_session",
+        is_flag=True,
+        help="Continue the most recent session in the start dir, without asking.",
+    )(func)
+    func = click.option(
+        "--new-session",
+        is_flag=True,
+        help="Start a new session without asking, even if this directory has saved ones.",
+    )(func)
+    func = click.option(
         "--session",
         "session_name",
         metavar="NAME",
         help="Resume the named session, or create one and bind the name after the run.",
     )(func)
-
-
-def _endpoint_option[F: Callable[..., Any]](func: F) -> F:
     return click.option(
         "--endpoint",
         metavar="NAME",
@@ -402,44 +406,34 @@ def _endpoint_option[F: Callable[..., Any]](func: F) -> F:
     )(func)
 
 
-@click.command()
-@_run_options
-@_endpoint_option
-@_session_option
-@click.argument("agent_args", nargs=-1, type=click.UNPROCESSED)
-@click.pass_obj
-def run(
-    env: Environment,
-    project_name: str | None,
-    extra_mounts: tuple[str, ...],
-    workdir: Path | None,
-    dry_run: bool,
-    endpoint: str | None,
-    session_name: str | None,
-    agent_args: tuple[str, ...],
-) -> None:
-    """Start the default agent (default_agent in the config) in the sandbox.
+def agent_command(
+    name: str, agent: AgentSpec | Literal["default"], help_text: str
+) -> click.Command:
+    """A command that starts agent: the run options, --endpoint, sessions and its arguments."""
 
-    Same as `jail pi` or `jail claude`. Pass agent flags after `--`, e.g.
-    `jail run -- -c`.
-    """
-    prompter = common.interactive_prompter()
-    _launch(
-        env,
-        project_name,
-        extra_mounts,
-        workdir,
-        dry_run,
-        DEFAULT_AGENT,
-        agent_args,
-        prompter,
-        endpoint,
-        session_name,
-    )
+    def launch_agent(env: Environment, /, agent_args: tuple[str, ...], **options: Any) -> None:
+        prompter = common.interactive_prompter()
+        _launch(env, agent=agent, agent_args=agent_args, prompter=prompter, **options)
+
+    callback: Callable[..., Any] = click.pass_obj(launch_agent)
+    callback = click.argument("agent_args", nargs=-1, type=click.UNPROCESSED)(callback)
+    callback = _agent_options(callback)
+    callback = _run_id_option(callback)
+    callback = _run_options(callback)
+    return click.command(name=name, help=help_text)(callback)
+
+
+run = agent_command(
+    "run",
+    DEFAULT_AGENT,
+    "Start the default agent (default_agent in the config) in the sandbox.\n\n"
+    "Same as `jail pi` or `jail claude`. Pass agent flags after `--`, e.g. `jail run -- -c`.",
+)
 
 
 @click.command()
 @_run_options
+@_run_id_option
 @click.pass_obj
 def shell(
     env: Environment,
@@ -447,53 +441,31 @@ def shell(
     extra_mounts: tuple[str, ...],
     workdir: Path | None,
     dry_run: bool,
+    run_id: str | None,
 ) -> None:
     """Open bash in the same sandbox the agents get (no prompts)."""
-    _launch(env, project_name, extra_mounts, workdir, dry_run, None, (), None)
+    _launch(
+        env,
+        project_name=project_name,
+        extra_mounts=extra_mounts,
+        workdir=workdir,
+        dry_run=dry_run,
+        agent=None,
+        agent_args=(),
+        prompter=None,
+        run_id=run_id,
+    )
 
 
-def agent_command(spec: AgentSpec) -> click.Command:
-    """`jail <agent>`: the run options, --endpoint, and the agent's arguments."""
-
-    def launch_agent(
-        env: Environment,
-        /,
-        project_name: str | None,
-        extra_mounts: tuple[str, ...],
-        workdir: Path | None,
-        dry_run: bool,
-        endpoint: str | None,
-        session_name: str | None,
-        agent_args: tuple[str, ...],
-    ) -> None:
-        prompter = common.interactive_prompter()
-        _launch(
-            env,
-            project_name,
-            extra_mounts,
-            workdir,
-            dry_run,
-            spec,
-            agent_args,
-            prompter,
-            endpoint,
-            session_name,
-        )
-
-    callback: Callable[..., Any] = click.pass_obj(launch_agent)
-    callback = click.argument("agent_args", nargs=-1, type=click.UNPROCESSED)(callback)
-    callback = _session_option(callback)
-    callback = _endpoint_option(callback)
-    callback = _run_options(callback)
-    help_text = (
+def _agent_help(spec: AgentSpec) -> str:
+    return (
         f"Start {spec.label} in the sandbox. Pass its flags after `--`, e.g. "
         f"`jail {spec.name} -- -c`.\n\n"
         "In a terminal, asks for the project (Enter = default), how to handle an unmounted "
         "start dir, and whether to resume a session. -P skips the project question; flags "
         "after `--` skip the session question."
     )
-    return click.command(name=spec.name, help=help_text)(callback)
 
 
 def commands() -> tuple[click.Command, ...]:
-    return (run, shell, *(agent_command(spec) for spec in specs()))
+    return (run, shell, *(agent_command(spec.name, spec, _agent_help(spec)) for spec in specs()))

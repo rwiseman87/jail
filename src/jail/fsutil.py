@@ -1,4 +1,4 @@
-"""Small filesystem helpers shared by config and models.json writers."""
+"""Small filesystem helpers for the files jail writes."""
 
 from __future__ import annotations
 
@@ -63,18 +63,7 @@ def write_or_remove(path: Path, text: str | None, within: Path) -> None:
     if text is None:
         path.unlink(missing_ok=True)
     else:
-        atomic_write_text(path, text, within=within)
-
-
-def write_if_changed(path: Path, text: str, mode: int = 0o600) -> bool:
-    """Atomically write text unless the file already has exactly that content."""
-    try:
-        if path.read_text(encoding="utf-8") == text:
-            return False
-    except FileNotFoundError:
-        pass
-    atomic_write_text(path, text, mode)
-    return True
+        atomic_write_text(path, text)
 
 
 def ensure_private_dir(path: Path) -> None:

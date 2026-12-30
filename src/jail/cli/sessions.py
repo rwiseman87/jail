@@ -2,76 +2,25 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import time
-from collections.abc import Iterable
 
 import click
 
-from jail.agents import REGISTRY
 from jail.cli import common
 from jail.config import AGENTS
-from jail.paths import Environment
-from jail.sessions import (
-    SessionError,
-    SessionInfo,
-    list_named,
-    now_iso,
-    remove_named,
-    save_named,
-    search_session_file,
-    validate_name,
+from jail.ops.sessions import (
+    all_sessions,
+    delete_sessions,
+    fork_session,
+    name_session,
+    old_sessions,
+    search_sessions,
+    session_dict,
+    session_names,
+    unname_session,
 )
-
-NamedSession = tuple[str, str]  # (name, agent)
-
-
-def all_sessions(env: Environment, project: str, agents: Iterable[str]) -> list[SessionInfo]:
-    result: list[SessionInfo] = []
-    for agent in agents:
-        result.extend(REGISTRY[agent].sessions(env.paths, project))  # type: ignore[index]
-    return sorted(result, key=lambda session: session.updated, reverse=True)
-
-
-def _selected_agents(agent: str | None) -> tuple[str, ...]:
-    if agent is None:
-        return AGENTS
-    if agent not in REGISTRY:
-        raise SessionError(f"unknown agent {agent!r}")
-    return (agent,)
-
-
-def _find_session(
-    env: Environment, project: str, agents: Iterable[str], reference: str
-) -> tuple[str, SessionInfo]:
-    from jail.sessions import lookup_named
-
-    # Named references are project-scoped and include the agent they belong to.
-    for candidate in agents:
-        named = lookup_named(env.paths.project_dir(project), reference, candidate)
-        if named is not None:
-            for session in REGISTRY[candidate].sessions(env.paths, project):  # type: ignore[index]
-                if session.id == named.session_id:
-                    return candidate, session
-            raise SessionError(
-                f"named session {reference!r} points to a missing {candidate} session "
-                f"({named.session_id})"
-            )
-
-    matches: list[SessionInfo] = []
-    for session in all_sessions(env, project, agents):
-        if session.id == reference or session.id.startswith(reference):
-            matches.append(session)
-    if not matches:
-        raise SessionError(f"no session matching {reference!r} in project {project}")
-    if len(matches) > 1:
-        labels = ", ".join(f"{m.agent}:{m.id[:12]}" for m in matches[:5])
-        raise SessionError(
-            f"{reference!r} matches more than one session ({labels}); be more specific or pass "
-            "--agent"
-        )
-    return matches[0].agent, matches[0]
+from jail.paths import Environment
 
 
 @click.group(name="session")
@@ -88,26 +37,13 @@ def session_list(
     env: Environment, project_name: str | None, agent: str | None, as_json: bool
 ) -> None:
     """List saved sessions in a project."""
-    config = common.load(env)
-    project, _ = common.resolve_project(env, config, project_name)
-    named = list_named(env.paths.project_dir(project))
-    by_session = {(entry.agent, entry.session_id): name for name, entry in named.items()}
-    sessions = all_sessions(env, project, _selected_agents(agent))
+    project, _ = common.resolve_project(env, project_name)
+    by_session = session_names(env, project)
+    sessions = all_sessions(env, project, agent)
     if as_json:
         click.echo(
             json.dumps(
-                [
-                    {
-                        "agent": s.agent,
-                        "id": s.id,
-                        "name": by_session.get((s.agent, s.id)),
-                        "cwd": s.cwd,
-                        "updated": s.updated,
-                        "size": s.size,
-                    }
-                    for s in sessions
-                ],
-                indent=2,
+                [session_dict(s, by_session.get((s.agent, s.id))) for s in sessions], indent=2
             )
         )
         return
@@ -131,14 +67,10 @@ def session_search(
     env: Environment, query: str, project_name: str | None, agent: str | None, limit: int
 ) -> None:
     """Search session transcripts for a string."""
-    config = common.load(env)
-    project, _ = common.resolve_project(env, config, project_name)
-    sessions = all_sessions(env, project, _selected_agents(agent))
-    found = False
-    for s in sessions:
-        matches = search_session_file(s.path, query, limit=limit)
+    project, _ = common.resolve_project(env, project_name)
+    found = search_sessions(env, project, query, agent, limit)
+    for s, matches in found:
         for line_number, text in matches:
-            found = True
             click.echo(f"{s.agent}:{s.id[:12]}:{line_number}: {text}")
     if not found:
         click.echo(f"no matches for {query!r} in project {project}")
@@ -160,20 +92,8 @@ def session_name(
     replace: bool,
 ) -> None:
     """Give a session a memorable NAME."""
-    validate_name(name)
-    config = common.load(env)
-    project, _ = common.resolve_project(env, config, project_name)
-    project_dir = env.paths.project_dir(project)
-    if not replace and name in list_named(project_dir):
-        raise SessionError(f"session name {name!r} already exists; pass --replace to overwrite")
-    matched_agent, session = _find_session(env, project, _selected_agents(agent), reference)
-    from jail.sessions import NamedSession
-
-    save_named(
-        project_dir,
-        name,
-        NamedSession(name=name, agent=matched_agent, session_id=session.id, created_at=now_iso()),
-    )
+    project, _ = common.resolve_project(env, project_name)
+    matched_agent, session = name_session(env, project, name, reference, agent, replace)
     click.echo(f"named {matched_agent} session {session.id[:12]} as {name!r}")
 
 
@@ -183,10 +103,8 @@ def session_name(
 @click.pass_obj
 def session_unname(env: Environment, name: str, project_name: str | None) -> None:
     """Remove a session name (the session itself stays)."""
-    config = common.load(env)
-    project, _ = common.resolve_project(env, config, project_name)
-    if not remove_named(env.paths.project_dir(project), name):
-        raise SessionError(f"no named session {name!r} in project {project}")
+    project, _ = common.resolve_project(env, project_name)
+    unname_session(env, project, name)
     click.echo(f"removed name {name!r}")
 
 
@@ -204,28 +122,8 @@ def session_fork(
     new_name: str | None,
 ) -> None:
     """Copy a session to a new id without changing the original."""
-    if new_name is not None:
-        validate_name(new_name)
-    config = common.load(env)
-    project, _ = common.resolve_project(env, config, project_name)
-    project_dir = env.paths.project_dir(project)
-    if new_name is not None and new_name in list_named(project_dir):
-        raise SessionError(f"session name {new_name!r} already exists")
-    matched_agent, session = _find_session(env, project, _selected_agents(agent), reference)
-    forked = REGISTRY[matched_agent].fork_session(env.paths, project, session)  # type: ignore[index]
-    if new_name is not None:
-        from jail.sessions import NamedSession
-
-        save_named(
-            project_dir,
-            new_name,
-            NamedSession(
-                name=new_name,
-                agent=matched_agent,
-                session_id=forked.id,
-                created_at=now_iso(),
-            ),
-        )
+    project, _ = common.resolve_project(env, project_name)
+    matched_agent, session, forked = fork_session(env, project, reference, agent, new_name)
     click.echo(f"forked {matched_agent} session {session.id[:12]} -> {forked.id[:12]}")
     if new_name is not None:
         click.echo(f"named the fork {new_name!r}")
@@ -248,27 +146,18 @@ def session_prune(
     env: Environment, project_name: str | None, days: float, agent: str | None, yes: bool
 ) -> None:
     """Delete old sessions and any names pointing at them."""
-    config = common.load(env)
-    project, _ = common.resolve_project(env, config, project_name)
-    cutoff = time.time() - days * 86400
-    sessions = [
-        s for s in all_sessions(env, project, _selected_agents(agent)) if s.updated < cutoff
-    ]
+    project, _ = common.resolve_project(env, project_name)
+    sessions = old_sessions(env, project, days, agent)
     if not sessions:
         click.echo(f"no sessions older than {days:g} days in project {project}")
         return
     if not yes:
         click.confirm(f"delete {len(sessions)} session(s)?", abort=True)
-    project_dir = env.paths.project_dir(project)
-    deleted_ids = {(s.agent, s.id) for s in sessions}
+    removed = delete_sessions(env, project, sessions)
     for session in sessions:
-        with contextlib.suppress(FileNotFoundError):
-            session.path.unlink()
         click.echo(f"deleted {session.agent}:{session.id[:12]}")
-    for name, entry in list_named(project_dir).items():
-        if (entry.agent, entry.session_id) in deleted_ids:
-            remove_named(project_dir, name)
-            click.echo(f"removed name {name!r}")
+    for name in removed:
+        click.echo(f"removed name {name!r}")
 
 
 COMMANDS: tuple[click.Command, ...] = (session_group,)

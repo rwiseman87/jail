@@ -93,7 +93,16 @@ RUN ln -s /opt/pi/node_modules/.bin/pi /usr/local/bin/pi \
  && groupadd --non-unique --gid "${GID}" jail \
  && useradd --non-unique --uid "${UID}" --gid "${GID}" \
       --home-dir /home/jail --create-home --shell /bin/bash jail \
- && install -d -o jail -g "${GID}" /opt/uv
+ && install -d -o jail -g "${GID}" /opt/uv \
+ && install -d -m 0755 /etc/claude-code
+
+# Claude Code's managed settings: no telemetry or nonessential traffic, and no
+# attribution block in the system prompt. Managed `env` overrides every other
+# settings file, so neither an endpoint's settings nor the agent's own
+# ~/.claude/settings.json can turn these back on. The jail user must be able to
+# read it: Claude Code skips a managed settings file it is denied access to.
+# The dir is made above because COPY --chmod would give a dir it creates 644.
+COPY --chmod=644 claude-managed-settings.json /etc/claude-code/managed-settings.json
 
 ENV PI_SELF_UPDATE_COMMAND="echo 'pi is pinned by jail; update the lockfile and run: jail build'"
 # Claude Code is pinned by claude-code.json and lives on the read-only root

@@ -10,7 +10,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, Protocol
+from typing import Literal, Protocol, cast
 
 import questionary
 
@@ -176,13 +176,7 @@ def choose_start_mount(prompter: Prompter, start: Path, first_mount: Path | None
     if first_mount is not None:
         choices.append(("skip", f"Don't mount it; start in {first_mount}"))
     answer = prompter.select(f"{start} is not in this project's mounts", choices, default="rw")
-    if answer == "ro":
-        return "ro"
-    if answer == "add":
-        return "add"
-    if answer == "skip":
-        return "skip"
-    return "rw"
+    return cast(StartChoice, answer)
 
 
 def choose_session(prompter: Prompter) -> SessionChoice:
@@ -196,8 +190,4 @@ def choose_session(prompter: Prompter) -> SessionChoice:
         ],
         default="new",
     )
-    if answer == "continue":
-        return "continue"
-    if answer == "resume":
-        return "resume"
-    return "new"
+    return cast(SessionChoice, answer)

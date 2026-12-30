@@ -1,0 +1,48 @@
+/* Night Shift with a softened safety-orange accent. Role-named tokens only. */
+:root {
+  color-scheme: dark;
+
+  --bg: #1d1a17;
+  --rail: #171512;
+  --surface: #26221d;
+  --surface-2: #2e2923;
+  --surface-3: #373128;
+  --line: #3d372f;
+  --line-strong: #5b5143;
+
+  --text: #f1ece1;
+  --muted: #b8afa1;
+  --faint: #978d7f;
+  --on-accent: #1a0c04;
+
+  --accent: #e7885b;
+  --accent-strong: #f09b73;
+  --accent-soft: rgba(231, 136, 91, 0.12);
+  --accent-line: rgba(231, 136, 91, 0.42);
+
+  --ok: #93c27c;
+  --warn: #e2b15c;
+  --bad: #ff8174;
+  --run: var(--accent);
+
+  --radius: 3px;
+  --radius-lg: 6px;
+  --radius-pill: 999px;
+
+  --text-sm: 12.5px;
+  --text-base: 14px;
+  --text-lg: 17px;
+  --text-xl: 22px;
+  --text-2xl: 30px;
+
+  --font-ui: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  --rail-w: 208px;
+  --topbar-h: 52px;
+  --shadow: 0 18px 48px rgba(0, 0, 0, 0.45);
+  --term-bg: #171410;
+  --term-text: #ddd7cb;
+
+  --ease: 160ms cubic-bezier(0.2, 0, 0, 1);
+}

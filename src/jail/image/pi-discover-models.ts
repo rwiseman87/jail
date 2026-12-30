@@ -105,7 +105,7 @@ function resolveKey(apiKey: unknown): string | undefined {
 }
 
 /** The ids a server serves: only the loaded ones when it flags them. */
-export function servedModels(listed: ListedModel[]): string[] {
+function servedModels(listed: ListedModel[]): string[] {
 	const models = listed.filter((m): m is { id: string; loaded?: unknown } => typeof m.id === "string");
 	const flagged = models.some((m) => typeof m.loaded === "boolean");
 	return models.filter((m) => !flagged || m.loaded === true).map((m) => m.id);

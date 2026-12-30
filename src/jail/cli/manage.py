@@ -2,42 +2,38 @@
 
 from __future__ import annotations
 
-import os
-import shutil
-import stat
 import subprocess
-from collections.abc import Callable
 from importlib.resources import as_file
-from pathlib import Path
 
 import click
 
 from jail.agents import image_file_names, specs, version_labels
 from jail.cli import common
-from jail.config import (
-    Config,
-    ConfigError,
-    Mount,
-    add_mount,
-    add_project,
-    read_document,
-    remove_mount,
-    remove_project,
-    set_agent_settings,
-    set_pass_env,
-    write_document,
-)
+from jail.config import AGENTS, Agent, ConfigError
 from jail.docker import (
     DockerError,
     build_build_argv,
-    context_hash,
     image_context,
     read_image_files,
-    remove_volume,
     uv_volume_name,
 )
-from jail.interactive import NewProject, Prompter, new_project_wizard
-from jail.mounts import MountError, expand_path, resolve_mount, same_path
+from jail.interactive import Prompter, new_project_wizard
+from jail.mounts import MountError, resolve_mount
+from jail.ops.image import image_fingerprint
+from jail.ops.projects import (
+    add_project_mount,
+    create_project,
+    delete_project,
+    find_project_mount,
+    remove_project_mount,
+)
+from jail.ops.settings import (
+    remove_project_env,
+    set_defaults,
+    set_project_env,
+    set_project_pass_env,
+    set_resources,
+)
 from jail.paths import Environment
 
 # --- init / config -----------------------------------------------------------
@@ -78,48 +74,34 @@ def config_edit(env: Environment) -> None:
     click.echo("config OK")
 
 
+@config_group.command(name="default")
+@click.option("--project", "project_name", help="Set default_project.")
+@click.option("--agent", type=click.Choice(AGENTS), help="Set default_agent.")
+@click.pass_obj
+def config_default(env: Environment, project_name: str | None, agent: str | None) -> None:
+    """Show or set the default project and agent (what `jail` and `jail run` use)."""
+    if project_name is None and agent is None:
+        config = common.load(env)
+    else:
+        config = set_defaults(env, project_name, agent)
+    click.echo(f"default_project = {config.default_project}")
+    click.echo(f"default_agent = {config.default_agent}")
+
+
 # --- projects ----------------------------------------------------------------
 
 
-def _apply_new_project(env: Environment, config: Config, new: NewProject) -> None:
-    """Write the wizard's answers to the config.
-
-    The project gets the shared endpoints, MCP servers and skills like every other one.
-    """
-    source = config.projects[new.settings_from] if new.settings_from else None
-    source_pass_env = source.pass_env if source else []
-    doc = read_document(env.paths.config_file)
-    add_project(doc, new.name)
-    for mount in new.mounts:
-        add_mount(doc, new.name, mount)
-    set_pass_env(doc, new.name, list(source_pass_env))
-    if source is not None:
-        for spec in specs():
-            set_agent_settings(doc, new.name, spec.name, source.agent_settings(spec.name))
-    write_document(env.paths.config_file, doc)
-
-    _note_kept_state(env, new.name)
-    common.create_project_state(env, new.name)
-    click.echo(f"created project {new.name}")
-
-
-def _note_kept_state(env: Environment, name: str) -> None:
-    """Say so when a new project takes over the state a deleted one of that name left."""
-    state = env.paths.project_dir(name)
-    if state.exists():
-        click.echo(
-            f"note: reusing {state}, kept from an earlier project {name}: its sessions, "
-            "sign-ins and project-only MCP servers. To start clean, run "
-            f"`jail project delete {name} --purge-state` and create it again.",
-            err=True,
-        )
+def _echo_notice(notice: str | None) -> None:
+    if notice is not None:
+        click.echo(f"note: {notice}", err=True)
 
 
 def run_wizard(env: Environment, prompter: Prompter, name: str | None = None) -> str:
     """Ask for a new project and create it. Returns its name."""
     config = common.load(env)
     new = new_project_wizard(prompter, config, env.paths, env.host_home, env.cwd, name)
-    _apply_new_project(env, config, new)
+    _echo_notice(create_project(env, new.name, new.mounts, new.settings_from))
+    click.echo(f"created project {new.name}")
     return new.name
 
 
@@ -150,11 +132,7 @@ def project_create(env: Environment, name: str | None) -> None:
         return
     if name is None:
         raise ConfigError("give a project name, or run in a terminal for the guided setup")
-    doc = read_document(env.paths.config_file)
-    add_project(doc, name)
-    write_document(env.paths.config_file, doc)
-    _note_kept_state(env, name)
-    common.create_project_state(env, name)
+    _echo_notice(create_project(env, name))
     click.echo(f"created project {name}")
 
 
@@ -167,44 +145,105 @@ def project_create(env: Environment, name: str | None) -> None:
 @click.pass_obj
 def project_delete(env: Environment, name: str, purge_state: bool, yes: bool) -> None:
     """Delete a project from the config."""
-    config = common.load(env)
-    if name == config.default_project:
-        raise ConfigError(f"{name!r} is the default_project; change that first")
-    doc = read_document(env.paths.config_file)
-    remove_project(doc, name)
-    state = env.paths.project_dir(name)
-    volume = uv_volume_name(env.paths.home, name)
     if purge_state and not yes:
+        state = env.paths.project_dir(name)
+        volume = uv_volume_name(env.paths.home, name)
         click.confirm(f"delete {state} and docker volume {volume}?", abort=True)
-    # The config first, so state that won't fully delete never leaves the project half there.
-    write_document(env.paths.config_file, doc)
+    warnings = delete_project(env, name, purge_state)
     click.echo(f"deleted project {name}")
-    if purge_state:
-        if not remove_volume(volume):
-            click.echo(f"warning: could not remove docker volume {volume}", err=True)
-        if state.exists():
-            _remove_tree(state)
+    for warning in warnings:
+        click.echo(f"warning: {warning}", err=True)
 
 
-def _remove_tree(path: Path) -> None:
-    """Delete project state, including dirs made read-only in the sandbox (Go's module cache)."""
+@project_group.command(name="pass-env")
+@click.argument("names", nargs=-1)
+@click.option("--agent", type=click.Choice(AGENTS), help="Set this agent's own list.")
+@click.option("--clear", is_flag=True, help="Forward nothing (empty the list).")
+@common.project_option
+@click.pass_obj
+def project_pass_env(
+    env: Environment,
+    names: tuple[str, ...],
+    agent: Agent | None,
+    clear: bool,
+    project_name: str | None,
+) -> None:
+    """Show or set the host variables a project forwards by name.
 
-    def make_writable(function: Callable[[str], object], failed: str, error: BaseException) -> None:
-        if not isinstance(error, PermissionError):
-            raise error
-        entry = Path(failed)
-        entry.parent.chmod(stat.S_IRWXU)
-        if entry.is_dir() and not entry.is_symlink():
-            entry.chmod(stat.S_IRWXU)
-        function(failed)
+    Without NAMES, prints the list. With NAMES, replaces it. --agent works on
+    that agent's own list, which only its runs get.
+    """
+    name, project = common.resolve_project(env, project_name)
+    if names and clear:
+        raise click.UsageError("give NAMES or --clear, not both")
+    which = f"{agent} pass_env" if agent else "pass_env"
+    if not names and not clear:
+        current = project.agent_pass_env(agent) if agent else project.pass_env
+        click.echo(f"{which}: {', '.join(current) or '(none)'}")
+        return
+    set_project_pass_env(env, name, list(names), agent)
+    click.echo(f"project {name}: {which} is now {', '.join(names) or '(none)'}")
 
-    try:
-        shutil.rmtree(path, onexc=make_writable)
-    except OSError as exc:
-        raise ConfigError(
-            f"could not delete all of {path} ({exc.strerror}: {exc.filename}); the project is "
-            "gone from the config, so delete the rest by hand"
-        ) from None
+
+@project_group.group(name="env")
+def project_env_group() -> None:
+    """Literal environment values a project's runs get (not secrets: use pass-env)."""
+
+
+@project_env_group.command(name="list")
+@common.project_option
+@click.pass_obj
+def project_env_list(env: Environment, project_name: str | None) -> None:
+    """List the names of the project's env values."""
+    name, project = common.resolve_project(env, project_name)
+    if not project.env:
+        click.echo(f"no env values in project {name}")
+    for key in sorted(project.env):
+        click.echo(key)
+
+
+@project_env_group.command(name="set")
+@click.argument("var_name", metavar="NAME")
+@click.argument("value")
+@common.project_option
+@click.pass_obj
+def project_env_set(env: Environment, var_name: str, value: str, project_name: str | None) -> None:
+    """Set NAME to VALUE in the project's runs."""
+    name, _ = common.resolve_project(env, project_name)
+    set_project_env(env, name, var_name, value)
+    click.echo(f"project {name}: set {var_name}")
+
+
+@project_env_group.command(name="remove")
+@click.argument("var_name", metavar="NAME")
+@common.project_option
+@click.pass_obj
+def project_env_remove(env: Environment, var_name: str, project_name: str | None) -> None:
+    """Remove NAME from the project's env values."""
+    name, _ = common.resolve_project(env, project_name)
+    remove_project_env(env, name, var_name)
+    click.echo(f"project {name}: removed {var_name}")
+
+
+@project_group.command(name="resources")
+@click.option("--memory", help="Memory limit, e.g. 8g.")
+@click.option("--cpus", type=float, help="CPU limit, e.g. 4.")
+@click.option("--pids", type=int, help="Process limit, at least 64.")
+@common.project_option
+@click.pass_obj
+def project_resources(
+    env: Environment,
+    memory: str | None,
+    cpus: float | None,
+    pids: int | None,
+    project_name: str | None,
+) -> None:
+    """Show or change a project's memory, CPU and process limits."""
+    name, project = common.resolve_project(env, project_name)
+    resources = project.resources
+    if memory is not None or cpus is not None or pids is not None:
+        resources = set_resources(env, name, memory, cpus, pids)
+    click.echo(f"memory={resources.memory}  cpus={resources.cpus:g}  pids={resources.pids}")
 
 
 # --- mounts ------------------------------------------------------------------
@@ -220,8 +259,7 @@ def mount_group() -> None:
 @click.pass_obj
 def mount_list(env: Environment, project_name: str | None) -> None:
     """List mounts and whether each one validates."""
-    config = common.load(env)
-    _, project = common.resolve_project(env, config, project_name)
+    _, project = common.resolve_project(env, project_name)
     for mount in project.mounts:
         try:
             resolve_mount(mount, env.host_home, env.paths.home)
@@ -238,19 +276,8 @@ def mount_list(env: Environment, project_name: str | None) -> None:
 @click.pass_obj
 def mount_add(env: Environment, path: str, ro: bool, project_name: str | None) -> None:
     """Add a host directory to a project."""
-    config = common.load(env)
-    name, project = common.resolve_project(env, config, project_name)
-    raw = path if path.startswith("~") else str(Path(path).absolute())
-    resolved = resolve_mount(Mount(path=raw), env.host_home, env.paths.home)
-    # Only the new mount is checked: a configured one that is gone must not block it.
-    for existing in project.mounts:
-        configured = _configured_path(existing, env.host_home)
-        if configured is not None and same_path(configured, resolved.path):
-            raise MountError(f"duplicate mount: {resolved.path}")
-    mount = Mount(path=str(resolved.path), mode="ro" if ro else "rw")
-    doc = read_document(env.paths.config_file)
-    add_mount(doc, name, mount)
-    write_document(env.paths.config_file, doc)
+    name, _ = common.resolve_project(env, project_name)
+    mount = add_project_mount(env, name, path, "ro" if ro else "rw")
     click.echo(f"added {mount.mode} mount {mount.path} to project {name}")
 
 
@@ -260,28 +287,9 @@ def mount_add(env: Environment, path: str, ro: bool, project_name: str | None) -
 @click.pass_obj
 def mount_remove(env: Environment, path: str, project_name: str | None) -> None:
     """Remove a host directory from a project."""
-    config = common.load(env)
-    name, project = common.resolve_project(env, config, project_name)
-    raw = path if path.startswith("~") else str(Path(path).absolute())
-    target = _configured_path(Mount(path=raw), env.host_home)
-    for index, mount in enumerate(project.mounts):
-        configured = _configured_path(mount, env.host_home)
-        same = target is not None and configured is not None and same_path(configured, target)
-        if mount.path == path or same:
-            doc = read_document(env.paths.config_file)
-            remove_mount(doc, name, index)
-            write_document(env.paths.config_file, doc)
-            click.echo(f"removed {mount.path} from project {name}")
-            return
-    raise MountError(f"{path} is not mounted in project {name}")
-
-
-def _configured_path(mount: Mount, host_home: Path) -> Path | None:
-    """Where a configured mount points, or None if its path can't be expanded."""
-    try:
-        return Path(os.path.realpath(expand_path(mount.path, host_home)))
-    except MountError:
-        return None
+    name, _ = common.resolve_project(env, project_name)
+    mount = remove_project_mount(env, name, find_project_mount(env, name, path))
+    click.echo(f"removed {mount.path} from project {name}")
 
 
 # --- build -------------------------------------------------------------------
@@ -297,7 +305,7 @@ def build(env: Environment, no_cache: bool, pull: bool) -> None:
     image_files = read_image_files(image_file_names())
     labels = version_labels(image_files)
     extra = config.image_build.extra_packages
-    fingerprint = context_hash(image_files, extra, env.uid, env.gid)
+    fingerprint = image_fingerprint(env, config, image_files)
     with as_file(image_context()) as context_dir:
         argv = build_build_argv(
             tag=config.image,

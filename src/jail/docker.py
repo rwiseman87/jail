@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 from jail.config import Agent, Resources
 from jail.mounts import ResolvedMount
@@ -32,6 +32,7 @@ LABEL_PROJECT = "jail.project"
 LABEL_UID = "jail.uid"
 LABEL_GID = "jail.gid"
 LABEL_AGENT = "jail.agent"
+LABEL_RUN = "jail.run"
 LABEL_CONTEXT_HASH = "jail.context-hash"
 
 
@@ -61,12 +62,16 @@ class RunPlan:
     name_suffix: str
     # The shared skills dir, mounted read-only at SKILLS_TARGET; None for doctor probes.
     skills_dir: Path | None
-    # Identifier shared with the local run record and the container's jail.run label.
+    # Identifier shared with the local run record and the container's jail.run label;
+    # empty for doctor probes.
     run_id: str = ""
-    # True for real runs: keep the container after exit long enough to capture its logs.
-    recorded: bool = False
     # The project's context bundle, mounted read-only at CONTEXT_TARGET; None for probes.
     context_file: Path | None = None
+
+    @property
+    def recorded(self) -> bool:
+        """A real run: keep the container after exit long enough to capture its logs."""
+        return bool(self.run_id)
 
 
 def new_name_suffix() -> str:
@@ -107,7 +112,7 @@ def build_run_argv(plan: RunPlan) -> list[str]:
         "--name", container_name(plan),
         "--label", f"{LABEL_PROJECT}={plan.project}",
         "--label", f"{LABEL_AGENT}={plan.agent or 'shell'}",
-        *(["--label", f"jail.run={plan.run_id}"] if plan.recorded else []),
+        *(["--label", f"{LABEL_RUN}={plan.run_id}"] if plan.recorded else []),
         # Hostnames may not contain "_"; container and volume names may.
         "--hostname", "jail-" + plan.project.replace("_", "-"),
         "--user", f"{plan.uid}:{plan.gid}",
@@ -198,29 +203,25 @@ def build_build_argv(
     return argv
 
 
-def docker_available() -> bool:
+def _docker(*args: str, timeout: float = 30) -> subprocess.CompletedProcess[str] | None:
+    """Run a docker command and capture its output. None if docker is missing or hangs."""
     try:
-        result = subprocess.run(
-            [DOCKER, "info", "--format", "{{.ServerVersion}}"],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
+        return subprocess.run(
+            [DOCKER, *args], capture_output=True, text=True, check=False, timeout=timeout
         )
     except FileNotFoundError, subprocess.TimeoutExpired:
-        return False
-    return result.returncode == 0
+        return None
+
+
+def docker_available() -> bool:
+    result = _docker("info", "--format", "{{.ServerVersion}}")
+    return result is not None and result.returncode == 0
 
 
 def image_labels(image: str) -> dict[str, str] | None:
     """Labels of a local image, or None if it does not exist."""
-    result = subprocess.run(
-        [DOCKER, "image", "inspect", "--format", "{{json .Config.Labels}}", image],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
+    result = _docker("image", "inspect", "--format", "{{json .Config.Labels}}", image)
+    if result is None or result.returncode != 0:
         return None
     labels = json.loads(result.stdout or "null") or {}
     return {str(key): str(value) for key, value in labels.items()}
@@ -236,19 +237,14 @@ def image_problems(
     if built_for != f"{uid}:{gid}":
         problems.append(f"image was built for uid:gid {built_for}, you are {uid}:{gid}")
     if labels.get(LABEL_CONTEXT_HASH) != fingerprint:
-        problems.append("image is older than the Dockerfile, lockfile or extra_packages")
+        problems.append("image is older than the Dockerfile, lockfiles or extra_packages")
     return problems
 
 
 def remove_volume(name: str) -> bool:
     """Remove a named volume if it exists. Returns False if docker is missing or refused."""
-    try:
-        result = subprocess.run(
-            [DOCKER, "volume", "rm", "--force", name], capture_output=True, text=True, check=False
-        )
-    except FileNotFoundError:
-        return False
-    return result.returncode == 0
+    result = _docker("volume", "rm", "--force", name)
+    return result is not None and result.returncode == 0
 
 
 def run_captured(
@@ -261,13 +257,8 @@ def run_captured(
 
 def kill_container(name: str) -> bool:
     """Kill a container whose docker CLI is gone (a --rm container is then removed too)."""
-    try:
-        result = subprocess.run(
-            [DOCKER, "kill", name], capture_output=True, text=True, check=False, timeout=30
-        )
-    except subprocess.TimeoutExpired:
-        return False
-    return result.returncode == 0
+    result = _docker("kill", name)
+    return result is not None and result.returncode == 0
 
 
 def exec_docker(argv: Sequence[str], env: Mapping[str, str]) -> int:
@@ -284,58 +275,39 @@ def exec_docker(argv: Sequence[str], env: Mapping[str, str]) -> int:
 
 def list_containers() -> list[dict[str, str]]:
     """Running containers that jail started, from their Docker labels."""
-    result = subprocess.run(
-        [
-            DOCKER,
-            "ps",
-            "--filter",
-            "label=jail.project",
-            "--format",
-            "{{json .}}",
-        ],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
-        raise DockerError(result.stderr.strip() or "docker ps failed")
+    result = _docker("ps", "--filter", f"label={LABEL_PROJECT}", "--format", "{{json .}}")
+    if result is None or result.returncode != 0:
+        raise DockerError(result.stderr.strip() if result else "cannot run docker ps")
     containers: list[dict[str, str]] = []
     for line in result.stdout.splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
+        if line.strip():
             item = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(item, dict):
             containers.append({str(k): str(v) for k, v in item.items()})
     return containers
 
 
+def container_state(name: str) -> dict[str, Any] | None:
+    """A container's State from docker inspect; None if there is no such container."""
+    result = _docker("container", "inspect", "--format", "{{json .State}}", name)
+    if result is None:
+        raise DockerError("cannot run docker container inspect")
+    if result.returncode != 0:
+        if "No such container" in result.stderr:
+            return None
+        raise DockerError(result.stderr.strip())
+    state: dict[str, Any] = json.loads(result.stdout)
+    return state
+
+
 def container_logs(name: str) -> str:
     """Combined stdout/stderr of a container; empty if it cannot be read."""
-    result = subprocess.run(
-        [DOCKER, "logs", name],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    if result.returncode != 0:
+    result = _docker("logs", name)
+    if result is None or result.returncode != 0:
         return ""
     return result.stdout + result.stderr
 
 
 def remove_container(name: str) -> bool:
     """Force-remove a container by name. False if docker is unavailable."""
-    try:
-        result = subprocess.run(
-            [DOCKER, "rm", "--force", name],
-            capture_output=True,
-            text=True,
-            check=False,
-            timeout=30,
-        )
-    except FileNotFoundError, subprocess.TimeoutExpired:
-        return False
-    return result.returncode == 0
+    result = _docker("rm", "--force", name)
+    return result is not None and result.returncode == 0

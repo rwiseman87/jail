@@ -31,6 +31,7 @@ See [docs/threat-model.md](docs/threat-model.md) for what the sandbox does and d
 - [Project context](#project-context)
 - [Sessions](#sessions)
 - [Runs and observability](#runs-and-observability)
+- [Web console](#web-console)
 - [Python and uv in the sandbox](#python-and-uv-in-the-sandbox)
 - [Commands](#commands)
 - [Files and state](#files-and-state)
@@ -132,6 +133,8 @@ flowchart TD
 ```
 
 The `docker run` command names the forwarded variables (`--env UNSLOTH_API_KEY`) but never contains their values. `jail pi --dry-run` and `jail claude --dry-run` print the full command. pi gets jail's endpoints through its extension; Claude Code gets its endpoint's settings with `--settings`.
+
+Every Claude Code run, whatever its endpoint, also gets the image's managed settings (`/etc/claude-code/managed-settings.json`). They turn off telemetry and nonessential traffic (`CLAUDE_CODE_ENABLE_TELEMETRY=0`, `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1`) and leave the attribution block out of the system prompt (`CLAUDE_CODE_ATTRIBUTION_HEADER=0`). Managed settings override every other settings file, so neither an endpoint's `claude.env` nor the project home's `~/.claude/settings.json` can change these. Nonessential traffic includes feature-flag fetching, so Claude Code features that need it, such as Remote Control, are unavailable in the sandbox.
 
 ## Configuration
 
@@ -380,6 +383,12 @@ session if it exists; otherwise the name is bound to the new session after the
 run. References may be a session id, an unambiguous id prefix, or a name. Use
 `--agent pi|claude` to disambiguate sessions from both agents.
 
+`--resume ID` resumes the saved session with that exact id (from `jail session
+list`), and `--continue` continues the most recent session in the start dir.
+Both skip the launcher's session question; use only one of `--session`,
+`--new-session`, `--resume` and `--continue`. The console's terminals launch
+through the same options.
+
 A project home is shared by its runs, so only one run per project can be active
 at a time. A second run fails with a clear message instead of corrupting the
 project's session and settings files.
@@ -395,12 +404,44 @@ container output to `<id>.log` when it exits.
 jail history [--json] [-n 20]
 jail logs [RUN_ID]
 jail ps
-jail last
 ```
 
 `jail history` lists recent runs; `jail logs` prints the latest run's captured
 output or the run with the given id/prefix. `jail ps` lists currently running
 jail containers from their Docker labels.
+
+## Web console
+
+`jail console [--port 8765] [--no-open]` serves a local console at
+`http://127.0.0.1:8765/`. It manages the same state as the CLI, through the
+same code (`src/jail/ops/`): projects, mounts, `pass_env`, project env values,
+resources, routing, endpoints, shared and project MCP servers (including
+enable/disable and importing an agent's own MCP file), context briefs and notes,
+sessions, the starter config, shared skills, running containers, and
+image/doctor jobs.
+
+A few things stay in the CLI on purpose: `--dry-run`, agent arguments after
+`--`, ad-hoc `--mount` and an arbitrary start dir (console terminals start in
+one of the project's configured mounts), `mcp import --from FILE` (the console
+reads no host file you name), and editing the raw config or MCP files. The terminal workspace opens
+`jail pi`, `jail claude` or `jail shell` in a real PTY, so the agents stay
+interactive; terminals keep running while you navigate and replay buffered
+output when you come back. Closing a terminal tab ends its process, after
+confirmation.
+
+The server binds `127.0.0.1` only. API and terminal routes require a token
+sent in a header. The token is in the fragment of the URL `jail console` opens
+and prints (`http://127.0.0.1:8765/#token=...`), never in a page the server
+serves: every sandbox can reach the Mac's loopback, so it could read such a
+page. The page keeps the token for its tab only; to open the console in another
+tab or after closing it, use the printed URL. The routes also reject
+non-loopback `Host` headers and foreign `Origin`s, and send no CORS headers; the page loads no external assets. Secret
+values are write-only: the snapshot lists variable, key and MCP header names
+with set/unset flags, never values, and entered values are not echoed back.
+
+The embedded terminal uses a vendored, pinned `xterm.js` and fit addon under
+`src/jail/console/assets/vendor/`. Output and input travel over fetch-based SSE
+and POST, so no WebSocket server or extra Python dependency is needed.
 
 ## Python and uv in the sandbox
 
@@ -416,20 +457,26 @@ The image has uv and no system Python. uv downloads the Python version a Python 
 | Command | Purpose |
 |---|---|
 | `jail` | The interactive launcher for the default agent. Same as `jail run`. |
-| `jail pi [--endpoint NAME] [--mount PATH[:ro]] [--workdir DIR] [--dry-run] [-- PI_ARGS]` | Start pi in the current dir (or `--workdir`), asking the launcher questions in a terminal. `--endpoint` picks the endpoint (or `account`) for this run. Arguments after `--` go to pi, for example `jail pi -- --thinking high`. |
+| `jail pi [--endpoint NAME] [--session NAME \| --new-session \| --resume ID \| --continue] [--mount PATH[:ro]] [--workdir DIR] [--dry-run] [-- PI_ARGS]` | Start pi in the current dir (or `--workdir`), asking the launcher questions in a terminal. `--endpoint` picks the endpoint (or `account`) for this run; the session options skip the session question. Arguments after `--` go to pi, for example `jail pi -- --thinking high`. |
 | `jail claude [run options] [-- CLAUDE_ARGS]` | Start Claude Code the same way. |
 | `jail run [run options] [-- ARGS]` | Start the config's `default_agent`. |
 | `jail shell [--mount ...] [--dry-run]` | Open bash in the same sandbox (never asks questions). Both `pi` and `claude` are on the `PATH`. |
 | `jail init` | Write a starter config, with a `custom` endpoint for Unsloth Studio and the default project. |
 | `jail config path` / `config edit` | Show the config path, or open it in `$EDITOR` and validate it. |
+| `jail config default [--project NAME] [--agent pi\|claude]` | Show or set `default_project` and `default_agent`. |
 | `jail endpoint list` / `add NAME --url URL [--key VAR] [--model ID] [--only AGENT]` / `use NAME [--agent AGENT]` / `remove NAME` | Manage the endpoints, and which one each agent of a project uses by default. |
-| `jail mcp add` / `remove NAME` / `list` / `path` / `edit` / `import [--agent pi] [--from FILE] [--replace]` | Manage the shared MCP servers, or a project's own with `-P NAME`. |
+| `jail mcp add` / `remove NAME` / `list` / `path` / `edit` / `import [--agent pi] [--from FILE] [--replace]` | Manage the shared MCP servers, or a project's own with `-P NAME`. `add` takes `--disabled` and, for `--url` servers, `--oauth-client-id`, `--oauth-callback-port`, `--oauth-metadata-url` and `--oauth-scopes`. |
+| `jail mcp enable NAME` / `disable NAME` | Turn a server on or off without removing it (`-P NAME` for a project's own). |
 | `jail skills path` / `list` | Locate or list the shared skills dir. |
 | `jail brief show` / `edit` / `path` | Show, edit, or locate the project brief, or the global one with `--global`. |
 | `jail note add TEXT` / `list` / `path` | Add, list, or locate the notes included in the context bundle: the project's, or with `--global` every project's. |
 | `jail session list` / `search QUERY` / `name NAME REF` / `unname NAME` / `fork REF [--name NAME]` / `prune [--older-than DAYS] --yes` | Manage saved sessions and session names. |
-| `jail history` / `logs [RUN_ID]` / `ps` / `last` | Show run records, captured logs and running containers. |
+| `jail history` / `logs [RUN_ID]` / `ps` | Show run records, captured logs and running containers. |
+| `jail console [--port PORT] [--no-open]` | Serve the local web console on loopback for managing jail state and running sandbox terminals. |
 | `jail project list` / `create [NAME]` / `delete NAME [--purge-state]` | Manage projects. In a terminal, `create` runs the guided setup. Without `--purge-state`, `delete` keeps the project's state, and creating a project of that name again reuses it (its sessions, sign-ins and project-only MCP servers); jail says so when it does. `--purge-state` also deletes the project's home dir and uv volume. |
+| `jail project pass-env [NAMES...] [--agent pi\|claude] [--clear]` | Show or set the host variables a project forwards by name; `--agent` sets that agent's own list. |
+| `jail project env list` / `set NAME VALUE` / `remove NAME` | Literal, non-secret environment values for the project's runs. |
+| `jail project resources [--memory 8g] [--cpus 4] [--pids 512]` | Show or change the project's limits. |
 | `jail mount list` / `add PATH [--ro]` / `remove PATH` | Manage the dirs a project mounts on every run. |
 | `jail build [--no-cache] [--pull]` | Build the image (pi and Claude Code) for your uid/gid. |
 | `jail doctor` | Check Docker, the image, mounts, `pass_env`, the endpoints, pi's own `models.json`, the MCP definitions and skills; list the models each endpoint serves, as seen from the sandbox. |
@@ -504,7 +551,9 @@ uv run pytest -m docker       # integration tests; needs Docker Desktop running
 | `src/jail/agents/` | One module per agent (`pi.py`, `claude.py`) implementing `AgentSpec` (`base.py`), and the `REGISTRY` (`__init__.py`). |
 | `src/jail/cli/` | The commands: `launch.py` (one command per agent, `run`, `shell`), `manage.py`, `endpoints.py`, `mcp.py`, `skills.py`, `doctor.py`. |
 | `src/jail/mcp.py` | The agent-neutral MCP definition, merging the shared one with a project's, leaving out servers whose keys are unset, and the helpers agents use to write their MCP files. |
-| `src/jail/image/` | The Dockerfile, the agents' lock files, and the in-image model discovery: `pi-discover-models.ts` (a pi extension) and `jail-claude` (Claude Code's launcher). |
+| `src/jail/ops/` | Operations the CLI and the console share: projects and mounts, endpoints, MCP servers, sessions, image status and run lookup. Each returns what to tell the user; the CLI prints it, the console shows it. Nothing here imports `jail.cli`. |
+| `src/jail/console/` | The local web console: sanitized state snapshot, actions built on `jail.ops`, PTY terminals, build/doctor jobs, the loopback HTTP/SSE server, and the no-build frontend under `assets/`. |
+| `src/jail/image/` | The Dockerfile, the agents' lock files, and the in-image model discovery: `pi-discover-models.ts` (a pi extension) and `jail-claude` (Claude Code's launcher). `claude-managed-settings.json` is Claude Code's managed settings. |
 | `src/jail/config.py`, `mounts.py`, `docker.py`, `catalog.py`, `interactive.py` | Config schema, mount validation, docker argv, finding skills, the launcher's prompts. None of these branch on agent names. |
 
 ### Adding a harness
@@ -512,9 +561,9 @@ uv run pytest -m docker       # integration tests; needs Docker Desktop running
 Each agent lives in one module; generic code loops over `jail.agents.REGISTRY`. To add one:
 
 1. **Image:** add a build stage to `src/jail/image/Dockerfile` that installs a pinned, verified build onto the `PATH` (`/usr/local/bin/<name>`) and turns off self-updating. Add its lock file and an update script under `scripts/`.
-2. **Agent module:** write `src/jail/agents/<name>.py` with an `AgentSpec` subclass. It must know where the agent reads config under `HOME`, how to convert the MCP definition (`mcp_config`, `write_mcp`), where sessions live and how to resume one, which skills dir to link to `~/.agents/skills`, its command line, and its `doctor` checks. If the agent cannot discover models from an endpoint itself, ship a small discovery step in the image (as pi and Claude Code do) so users never type model ids.
+2. **Agent module:** write `src/jail/agents/<name>.py` with an `AgentSpec` subclass. It must know where the agent reads config under `HOME`, how to write the MCP definition in its own format (`write_mcp`), where sessions live and how to resume one, which skills dir to link to `~/.agents/skills`, its command line, and its `doctor` checks. If the agent cannot discover models from an endpoint itself, ship a small discovery step in the image (as pi and Claude Code do) so users never type model ids.
 3. **Static registration points**, needed for typing:
-   - the name in `config.Agent` and `config.AGENTS`, and a settings field on `config.Project` (a subclass of `AgentSettings`);
+   - the name in `config.Agent` and `config.AGENTS`, and an `AgentSettings` field on `config.Project`;
    - a passthrough field on `mcp.Server` and an entry in `mcp.MCP_TRANSPORTS`;
    - the spec in `agents.REGISTRY`;
    - its host config dirs in `mounts.SENSITIVE_HOME_PATHS`.

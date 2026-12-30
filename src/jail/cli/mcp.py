@@ -6,7 +6,6 @@ servers into each agent's own format on every launch.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
@@ -14,20 +13,18 @@ from typing import Any
 import click
 
 from jail.agents import REGISTRY, specs
-from jail.agents.base import AgentSpec
-from jail.cli import common
 from jail.config import AGENTS, Agent
-from jail.fsutil import require_within
-from jail.mcp import (
-    MCP_TRANSPORTS,
-    Definition,
-    McpError,
-    build_server,
-    load_definition,
-    load_project_definition,
-    save_definition,
+from jail.mcp import MCP_TRANSPORTS, Definition, McpError
+from jail.ops.mcp import (
+    definition_path,
+    import_definition,
+    literal_warning,
+    load_or_empty,
+    remove_server,
+    save_server,
+    set_server_enabled,
+    write_definition,
 )
-from jail.mounts import same_path
 from jail.paths import Environment
 
 
@@ -52,26 +49,6 @@ def _project_option[F: Callable[..., Any]](func: F) -> F:
     )(func)
 
 
-def _target(env: Environment, project_name: str | None) -> Path:
-    """The shared definition, or a project's own."""
-    if project_name is None:
-        return env.paths.shared_mcp_definition
-    common.load(env).project(project_name)  # refuses an unknown project
-    return env.paths.mcp_definition(project_name)
-
-
-def _definition(path: Path) -> Definition:
-    return load_definition(path) or Definition()
-
-
-def _save(env: Environment, project_name: str | None, definition: Definition) -> Path:
-    path = _target(env, project_name)
-    if project_name is not None:
-        common.create_project_state(env, project_name)
-    save_definition(path, definition)
-    return path
-
-
 def _where(project_name: str | None) -> str:
     return f"project {project_name}" if project_name else "the shared MCP servers"
 
@@ -81,7 +58,7 @@ def _where(project_name: str | None) -> str:
 @click.pass_obj
 def mcp_path(env: Environment, project_name: str | None) -> None:
     """Print the shared MCP definition's path (or a project's with -P)."""
-    click.echo(str(_target(env, project_name)))
+    click.echo(str(definition_path(env, project_name)))
 
 
 @mcp_group.command(name="list")
@@ -89,8 +66,8 @@ def mcp_path(env: Environment, project_name: str | None) -> None:
 @click.pass_obj
 def mcp_list(env: Environment, project_name: str | None) -> None:
     """List the shared MCP servers, or with -P every server the project gets."""
-    shared = _definition(env.paths.shared_mcp_definition)
-    own = _definition(_target(env, project_name)) if project_name else Definition()
+    shared = load_or_empty(env.paths.shared_mcp_definition)
+    own = load_or_empty(definition_path(env, project_name)) if project_name else Definition()
     for server_name, server in {**shared.mcp_servers, **own.mcp_servers}.items():
         agents = ", ".join(server.agents) if server.enabled else "disabled"
         line = f"{server_name}  {server.type}  {server.summary()}  [{agents}]"
@@ -104,11 +81,11 @@ def mcp_list(env: Environment, project_name: str | None) -> None:
 @click.pass_obj
 def mcp_edit(env: Environment, project_name: str | None) -> None:
     """Open the shared MCP definition (or a project's with -P) in $EDITOR, then validate it."""
-    path = _target(env, project_name)
+    path = definition_path(env, project_name)
     if not path.exists():
-        _save(env, project_name, Definition())
+        write_definition(env, project_name, Definition())
     click.edit(filename=str(path))
-    definition = _definition(path)
+    definition = load_or_empty(path)
     click.echo(f"MCP definition OK ({len(definition.mcp_servers)} server(s))")
 
 
@@ -164,6 +141,11 @@ def _check_transport(transport: str, only: Agent | None) -> None:
 @click.option(
     "--only", type=click.Choice(AGENTS), help="Give the server to one agent instead of all."
 )
+@click.option("--disabled", is_flag=True, help="Store it turned off (`jail mcp enable` later).")
+@click.option("--oauth-client-id", help="OAuth client id, for --url servers.")
+@click.option("--oauth-callback-port", type=click.IntRange(1, 65535), help="OAuth callback port.")
+@click.option("--oauth-metadata-url", help="OAuth authorization server metadata URL (https).")
+@click.option("--oauth-scopes", help="OAuth scopes, space-separated.")
 @click.option("--replace", is_flag=True, help="Overwrite a server with the same name.")
 @_project_option
 @click.pass_obj
@@ -177,6 +159,11 @@ def mcp_add(
     env_pairs: tuple[str, ...],
     timeout: int | None,
     only: Agent | None,
+    disabled: bool,
+    oauth_client_id: str | None,
+    oauth_callback_port: int | None,
+    oauth_metadata_url: str | None,
+    oauth_scopes: str | None,
     replace: bool,
     project_name: str | None,
 ) -> None:
@@ -206,20 +193,30 @@ def mcp_add(
         data["timeout"] = timeout
     if only is not None:
         data["agents"] = [only]
-    server = build_server(data, server_name)
-    path = _target(env, project_name)
-    definition = _definition(path).with_server(server_name, server, replace)
-    _save(env, project_name, definition)
+    if disabled:
+        data["enabled"] = False
+    oauth = {
+        key: value
+        for key, value in (
+            ("client_id", oauth_client_id),
+            ("callback_port", oauth_callback_port),
+            ("auth_server_metadata_url", oauth_metadata_url),
+            ("scopes", oauth_scopes),
+        )
+        if value is not None
+    }
+    if oauth:
+        if url is None:
+            raise McpError("--oauth-* options are for --url servers")
+        data["oauth"] = oauth
+    path, server = save_server(env, project_name, server_name, data, replace)
     agents = ", ".join(server.agents)
     click.echo(f"added MCP server {server_name} to {_where(project_name)} ({agents})")
     if server.env_vars():
         click.echo(f"  forwarded at launch when set: {', '.join(sorted(server.env_vars()))}")
-    if server.has_literal_values():
-        click.echo(
-            f"warning: {server_name} has env or header values without ${{VAR}}; they are "
-            f"stored as plain text in {path}",
-            err=True,
-        )
+    warning = literal_warning(server_name, server, path)
+    if warning is not None:
+        click.echo(f"warning: {warning}", err=True)
 
 
 @mcp_group.command(name="remove")
@@ -228,63 +225,32 @@ def mcp_add(
 @click.pass_obj
 def mcp_remove(env: Environment, server_name: str, project_name: str | None) -> None:
     """Remove an MCP server from the shared definition (or a project's with -P)."""
-    definition = _definition(_target(env, project_name)).without_server(server_name)
-    _save(env, project_name, definition)
+    remove_server(env, project_name, server_name)
     click.echo(f"removed MCP server {server_name} from {_where(project_name)}")
 
 
-def import_definition(
-    env: Environment,
-    spec: AgentSpec,
-    source: Path,
-    target: Path,
-    replace: bool,
-    project: str | None,
-) -> None:
-    """Add the servers in an agent's own MCP file to target, a definition file
-    (with replace: write them in place of what target has).
+def _set_enabled(env: Environment, server_name: str, project_name: str | None, on: bool) -> None:
+    set_server_enabled(env, project_name, server_name, on)
+    state = "enabled" if on else "disabled"
+    click.echo(f"{state} MCP server {server_name} in {_where(project_name)}")
 
-    When source is the agent's own file in project, jail generates that file
-    from then on.
-    """
-    home = env.paths.project_home(project) if project is not None else None
-    if home is not None and source.absolute().is_relative_to(home):
-        # The sandbox can make its own MCP file a link to a file on the host.
-        require_within(source, home)
-    try:
-        text = source.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        raise McpError(f"no {source}") from None
-    except OSError as exc:
-        raise McpError(f"cannot read {source}: {exc.strerror}") from None
-    definition, problems = spec.import_mcp(text, str(source))
-    if problems:
-        raise McpError(
-            f"cannot import these servers from {source}:\n  "
-            + "\n  ".join(problems)
-            + "\nfix or remove them there, then import again (nothing was written)"
-        )
-    imported = len(definition.mcp_servers)
-    existing = None if replace else load_definition(target)
-    if existing is not None:
-        clashes = sorted(set(existing.mcp_servers) & set(definition.mcp_servers))
-        if clashes:
-            raise McpError(
-                f"{target} already has {', '.join(clashes)}; rename them in one of the "
-                "files, or pass --replace to replace its servers (nothing was written)"
-            )
-        definition = Definition(
-            mcp_servers={**existing.mcp_servers, **definition.mcp_servers},
-            pi={**existing.pi, **definition.pi},
-        )
-    save_definition(target, definition)
-    click.echo(f"imported {imported} MCP server(s) into {target}")
-    if project is None:
-        return
-    own = spec.mcp_file(env.paths, project)
-    if own is not None and same_path(Path(os.path.realpath(source)), Path(os.path.realpath(own))):
-        # The agent's own file is now generated from the definitions.
-        spec.write_mcp(env.paths, project, load_project_definition(env.paths, project), force=True)
+
+@mcp_group.command(name="enable")
+@click.argument("server_name", metavar="NAME")
+@_project_option
+@click.pass_obj
+def mcp_enable(env: Environment, server_name: str, project_name: str | None) -> None:
+    """Turn a server back on."""
+    _set_enabled(env, server_name, project_name, True)
+
+
+@mcp_group.command(name="disable")
+@click.argument("server_name", metavar="NAME")
+@_project_option
+@click.pass_obj
+def mcp_disable(env: Environment, server_name: str, project_name: str | None) -> None:
+    """Turn a server off without removing it: no agent gets it until it is enabled."""
+    _set_enabled(env, server_name, project_name, False)
 
 
 IMPORTABLE = [spec.name for spec in specs() if spec.mcp_importable]
@@ -321,7 +287,8 @@ def mcp_import(
         source = spec.mcp_file(env.paths, project_name)
         if source is None:
             raise McpError(f"{spec.label} has no MCP file in the project; give --from FILE")
-    import_definition(env, spec, source, _target(env, project_name), replace, project_name)
+    imported, target = import_definition(env, spec, source, replace, project_name)
+    click.echo(f"imported {imported} MCP server(s) into {target}")
 
 
 COMMANDS: tuple[click.Command, ...] = (mcp_group,)

@@ -6,11 +6,14 @@ jail never inspects or changes git state in mounted dirs.
 from __future__ import annotations
 
 import os
+import shutil
+import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Literal
 
+import jail
 from jail.config import Mount
 
 # Relative to the host home dir. Mounting any of these, anything inside them,
@@ -76,10 +79,26 @@ def same_path(a: Path, b: Path) -> bool:
     return _fold(a) == _fold(b)
 
 
+def jail_code_paths() -> list[Path]:
+    """Where the code that runs jail on the host lives.
+
+    A sandbox that can write any of these runs its own code on the Mac at the
+    next `jail` command: jail's package (the checkout itself with an editable
+    install), the venv that imports it (and its .pth files), the Python it runs
+    on, and the dir of the `jail` command.
+    """
+    paths = [Path(jail.__file__).parent, Path(sys.prefix), Path(sys.base_prefix)]
+    command = shutil.which("jail")
+    if command is not None:
+        paths.append(Path(command).parent)
+    return paths
+
+
 def denied_paths(host_home: Path, jail_home: Path) -> list[Path]:
     paths = [host_home / rel for rel in SENSITIVE_HOME_PATHS]
     paths.extend(Path(p) for p in SENSITIVE_ABSOLUTE_PATHS)
     paths.append(jail_home)
+    paths.extend(jail_code_paths())
     return [Path(os.path.realpath(p)) for p in paths]
 
 
@@ -156,7 +175,7 @@ def plan_start(
     jail_home: Path,
     mode: Literal["rw", "ro"] = "rw",
 ) -> tuple[list[ResolvedMount], Path, str | None]:
-    """Choose where pi starts, mounting that dir for this run if no mount covers it.
+    """Choose where the agent starts, mounting that dir for this run if no mount covers it.
 
     Args:
         mounts: The project's configured and ad-hoc mounts.

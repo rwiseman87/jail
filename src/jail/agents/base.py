@@ -13,7 +13,7 @@ from abc import ABC, abstractmethod
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, ClassVar, Literal
+from typing import ClassVar, Literal
 from urllib.parse import urlsplit
 
 from jail.config import ACCOUNT_ENDPOINT, Agent, Endpoint, Project
@@ -165,29 +165,25 @@ class AgentSpec(ABC):
     def read_version(self, image_files: Mapping[str, bytes]) -> str:
         """The pinned version, from this agent's image files."""
 
-    @abstractmethod
     def has_sessions(self, paths: Paths, project: str, start_dir: Path) -> bool:
         """True if the agent has saved sessions for start_dir in this project."""
+        return any(s.cwd == str(start_dir) for s in self.sessions(paths, project))
 
     def session_args(self, choice: SessionChoice) -> tuple[str, ...]:
         """Agent arguments for the launcher's session choice."""
         return {"new": (), "continue": ("--continue",), "resume": ("--resume",)}[choice]
 
+    @abstractmethod
     def sessions(self, paths: Paths, project: str) -> list[SessionInfo]:
         """All saved sessions for this agent in this project, newest first."""
-        return []
-
-    def resume_session_args(self, ctx: LaunchContext, session: SessionInfo) -> tuple[str, ...]:
-        """Arguments that resume one specific session."""
-        raise AgentError(f"{self.label} cannot resume a specific session")
-
-    def fork_session(self, paths: Paths, project: str, session: SessionInfo) -> SessionInfo:
-        """Create a separate copy of session with a new id and return it."""
-        raise AgentError(f"{self.label} cannot fork sessions")
 
     @abstractmethod
-    def mcp_config(self, definition: Definition) -> dict[str, Any]:
-        """The definition converted into this agent's MCP format."""
+    def resume_session_args(self, ctx: LaunchContext, session: SessionInfo) -> tuple[str, ...]:
+        """Arguments that resume one specific session."""
+
+    @abstractmethod
+    def fork_session(self, session: SessionInfo) -> SessionInfo:
+        """Create a separate copy of session with a new id and return it."""
 
     def mcp_problem(
         self, paths: Paths, project: str, definition: Definition | None
@@ -224,6 +220,6 @@ class AgentSpec(ABC):
     def command(self, ctx: LaunchContext, args: Sequence[str]) -> tuple[str, ...]:
         """The command run in the sandbox."""
 
+    @abstractmethod
     def doctor(self, ctx: DoctorContext) -> list[Check]:
         """Checks of this agent's own config for `jail doctor`."""
-        return []

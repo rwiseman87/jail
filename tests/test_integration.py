@@ -28,7 +28,8 @@ from typing import Any, ClassVar
 
 import pytest
 
-from jail.docker import remove_volume, uv_volume_name
+from jail.agents import specs
+from jail.docker import read_image_files, remove_volume, uv_volume_name
 
 pytestmark = pytest.mark.docker
 
@@ -445,10 +446,6 @@ def messages_requests() -> list[dict[str, Any]]:
     return _FakeInference.messages_requests
 
 
-def test_pi_version(sandbox: Sandbox) -> None:
-    assert "1.12.0" in _jail(sandbox, "run", "--", "--version")
-
-
 def test_sandbox_hardening_and_mounts(sandbox: Sandbox) -> None:
     script = f"""
 echo "uid=$(id -u):$(id -g)"
@@ -462,6 +459,10 @@ command -v npm >/dev/null && echo npm=present || echo npm=absent
 echo "missing_libs=$(ldd /usr/local/bin/node | grep -c 'not found')"
 echo "claude_missing_libs=$(ldd /usr/local/bin/claude | grep -c 'not found')"
 touch /usr/local/bin/claude 2>/dev/null && echo claude=writable || echo claude=readonly
+jq -r '.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC' /etc/claude-code/managed-settings.json \\
+  | sed 's/^/managed_nonessential=/'
+touch /etc/claude-code/managed-settings.json 2>/dev/null && echo managed=writable \\
+  || echo managed=readonly
 readlink ~/.claude/skills
 touch ~/.agents/skills/x 2>/dev/null && echo skills=writable || echo skills=readonly
 curl -fsS http://host.docker.internal:{sandbox.port}/ >/dev/null && echo host=ok || echo host=no
@@ -482,6 +483,8 @@ echo "cwd=$(pwd)"
         "missing_libs=0",
         "claude_missing_libs=0",
         "claude=readonly",
+        "managed_nonessential=1",
+        "managed=readonly",
         "../.agents/skills",
         "skills=readonly",
         "host=ok",
@@ -507,8 +510,9 @@ def test_plain_run_from_unconfigured_dir(
 
 def test_launch_leaves_git_untouched(sandbox: Sandbox) -> None:
     before = _git_tree(sandbox.repo)
-    _jail(sandbox, "pi", "--", "--version", cwd=sandbox.repo)
-    _jail(sandbox, "claude", "--", "--version", cwd=sandbox.repo)
+    for spec in specs():
+        pinned = spec.read_version(read_image_files(spec.image_files))
+        assert pinned in _jail(sandbox, spec.name, "--", "--version", cwd=sandbox.repo)
     _jail(sandbox, "shell", stdin="true\n", cwd=sandbox.repo)
     assert _git_tree(sandbox.repo) == before
     assert not (sandbox.repo / ".git" / "hooks").exists()
@@ -517,10 +521,6 @@ def test_launch_leaves_git_untouched(sandbox: Sandbox) -> None:
 def test_pi_runs_tools(sandbox: Sandbox, chat_requests: list[dict[str, Any]]) -> None:
     _jail(sandbox, "pi", "--", "-p", "RUN: echo pi-tool-ok", cwd=sandbox.repo)
     assert "pi-tool-ok" in _tool_results(chat_requests)[0]
-
-
-def test_claude_version(sandbox: Sandbox) -> None:
-    assert "2.1.352" in _jail(sandbox, "claude", "--", "--version")
 
 
 def test_claude_uses_the_endpoint_and_runs_tools(
@@ -616,21 +616,15 @@ def test_models_json_is_never_rewritten(sandbox: Sandbox) -> None:
     assert _models_json(sandbox).read_bytes() == before
 
 
-def test_list_models_shows_thinking_support(sandbox: Sandbox) -> None:
-    lines = _jail(sandbox, "run", "--", "--list-models").splitlines()
-    header = lines[0].split()
-    rows = {tuple(line.split()[:2]): line.split() for line in lines[1:] if line.strip()}
-    row = rows[("fake", MODEL_ID)]
-    assert row[header.index("thinking")] == "yes"
-
-
-def test_pi_discovers_only_loaded_models(sandbox: Sandbox) -> None:
+def test_pi_lists_configured_and_discovered_models(sandbox: Sandbox) -> None:
     lines = _jail(sandbox, "pi", "--", "--list-models").splitlines()
     header = lines[0].split()
     rows = {tuple(line.split()[:2]): line.split() for line in lines[1:] if line.strip()}
     assert ("auto", MODEL_ID) in rows, "\n".join(lines)
     assert ("auto", UNLOADED_ID) not in rows, "an unloaded model must not be offered"
     assert rows[("auto", MODEL_ID)][header.index("thinking")] == "yes"
+    # A provider in models.json keeps its own settings.
+    assert rows[("fake", MODEL_ID)][header.index("thinking")] == "yes"
     # models.json modelOverrides still apply to a discovered model.
     assert rows[("auto-plain", MODEL_ID)][header.index("thinking")] == "no"
 
@@ -667,9 +661,3 @@ def test_doctor_checks_endpoints_and_reachability(sandbox: Sandbox) -> None:
     assert "[OK  ] mcp: 1 server(s) for pi" in output
     assert "[OK  ] mcp: 1 server(s) for Claude Code" in output
     assert "[FAIL]" not in output
-
-
-def test_dry_run_hides_keys(sandbox: Sandbox) -> None:
-    output = _jail(sandbox, "run", "--dry-run")
-    assert PROBE_KEY not in output
-    assert KEY_VAR in output

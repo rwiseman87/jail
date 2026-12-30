@@ -3,15 +3,16 @@
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from jail.agents import REGISTRY, image_file_names, specs
 from jail.agents.base import AgentSpec, DoctorContext, LaunchContext, served_models
-from jail.agents.claude import MODEL_VARS, settings_file, to_claude_settings
+from jail.agents.claude import MANAGED_SETTINGS, MODEL_VARS, settings_file, to_claude_settings
 from jail.agents.pi import agent_dir, endpoints_file, read_providers
-from jail.catalog import hidden_skills, unshared_skills
+from jail.catalog import skills_in, unshared_skills
 from jail.cli import cli
 from jail.config import ACCOUNT_ENDPOINT, AGENTS, AgentSettings, Endpoint, Project
 from jail.docker import read_image_files
@@ -99,6 +100,27 @@ def test_one_endpoint_converts_for_each_agent(tmp_path: Path) -> None:
     assert not settings_file(paths, "p").exists()
 
 
+def test_jail_claude_sets_the_same_model_vars() -> None:
+    script = read_image_files(["jail-claude"])["jail-claude"].decode()
+    block = re.search(r"readonly MODEL_VARS=\(\n(.*?)\n\)", script, re.DOTALL)
+    assert block is not None
+    assert tuple(block.group(1).split()) == MODEL_VARS
+
+
+def test_claude_code_managed_settings_are_in_the_image() -> None:
+    # Claude Code refuses to start on a managed settings file that isn't valid JSON.
+    raw = read_image_files([MANAGED_SETTINGS])[MANAGED_SETTINGS]
+    assert json.loads(raw) == {
+        "env": {
+            "CLAUDE_CODE_ENABLE_TELEMETRY": "0",
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+            "CLAUDE_CODE_ATTRIBUTION_HEADER": "0",
+        }
+    }
+    # Listed, so changing it marks the image stale until `jail build`.
+    assert MANAGED_SETTINGS in CLAUDE.image_files
+
+
 def test_doctor_only_warns_when_it_cannot_send_the_key(tmp_path: Path) -> None:
     env = _env(tmp_path)
     models = agent_dir(env.paths, "p") / "models.json"
@@ -152,9 +174,21 @@ def test_sessions_are_found_per_agent(tmp_path: Path) -> None:
     claude_sessions = paths.project_home("p") / ".claude/projects/-Users-me-my-repo"
     assert PI.has_sessions(paths, "p", repo) and not CLAUDE.has_sessions(paths, "p", repo)
     claude_sessions.mkdir(parents=True)
-    (claude_sessions / "s.jsonl").write_text("{}\n")
+    (claude_sessions / "s.jsonl").write_text(json.dumps({"cwd": str(repo)}) + "\n")
     assert CLAUDE.has_sessions(paths, "p", repo)
     assert not PI.has_sessions(paths, "p", Path("/Users/me/other"))
+
+
+def test_a_transcript_that_is_not_utf8_never_breaks_session_listing(tmp_path: Path) -> None:
+    # The sandbox writes these files, and every launch and console refresh lists them.
+    paths = Paths(home=tmp_path)
+    repo = Path("/Users/me/my.repo")
+    claude_sessions = paths.project_home("p") / ".claude/projects/-Users-me-my-repo"
+    claude_sessions.mkdir(parents=True)
+    (claude_sessions / "good.jsonl").write_text(json.dumps({"cwd": str(repo)}) + "\n")
+    (claude_sessions / "bad.jsonl").write_bytes(b"\xff\xfe\n")
+    assert CLAUDE.has_sessions(paths, "p", repo)
+    assert {s.id for s in CLAUDE.sessions(paths, "p")} == {"good", "bad"}
 
 
 def test_skills_that_miss_the_shared_dir(tmp_path: Path) -> None:
@@ -167,6 +201,6 @@ def test_skills_that_miss_the_shared_dir(tmp_path: Path) -> None:
     (home / ".claude/skills").symlink_to(Path("../.agents/skills"))
     (home / ".pi/agent/skills/mine").mkdir(parents=True)
     (home / ".pi/agent/skills/mine/SKILL.md").write_text("---\nname: mine\n---\n")
-    assert hidden_skills(paths, "p") == ["old"]
+    assert skills_in(paths.shared_skills_dir("p")) == ["old"]
     # The Claude Code link to the shared dir is not an agent-only dir.
     assert unshared_skills(paths, "p") == [("mine", "pi")]

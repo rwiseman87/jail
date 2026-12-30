@@ -14,7 +14,6 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +31,7 @@ from jail.agents.base import (
     probe_check,
     served_models_check,
 )
-from jail.config import Endpoint
+from jail.config import Endpoint, validation_reasons
 from jail.fsutil import write_or_remove
 from jail.mcp import (
     Definition,
@@ -41,10 +40,16 @@ from jail.mcp import (
     Server,
     name_problem,
     render,
-    validation_reasons,
 )
 from jail.paths import CONTEXT_TARGET, Paths
-from jail.sessions import SessionError, SessionInfo, new_session_id
+from jail.sessions import (
+    SessionError,
+    SessionInfo,
+    new_session_id,
+    now_iso,
+    require_session_file,
+    session_files,
+)
 
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 PI_MCP_SCHEMA = "https://pi.dev/schemas/mcp.schema.json"
@@ -207,49 +212,24 @@ def _pi_header(path: Path) -> dict[str, Any]:
     return header if isinstance(header, dict) else {}
 
 
-def has_pi_sessions(pi_agent_dir: Path, start_dir: Path) -> bool:
-    """True if pi has saved sessions for start_dir (matched on each session's header)."""
-    root = pi_agent_dir / "sessions"
-    if not root.is_dir():
-        return False
-    for group in root.iterdir():
-        files = sorted(group.glob("*.jsonl")) if group.is_dir() else []
-        if not files:
-            continue
-        if _pi_header(files[0]).get("cwd") == str(start_dir):
-            return True
-    return False
-
-
-def list_pi_sessions(pi_agent_dir: Path) -> list[SessionInfo]:
-    root = pi_agent_dir / "sessions"
-    if not root.is_dir():
-        return []
+def list_pi_sessions(pi_agent_dir: Path, home: Path) -> list[SessionInfo]:
     sessions: list[SessionInfo] = []
-    for path in root.rglob("*.jsonl"):
+    for path in session_files(pi_agent_dir / "sessions", home):
         header = _pi_header(path)
+        session_id = str(header.get("id") or header.get("sessionId") or path.stem)
+        cwd = header.get("cwd") if isinstance(header.get("cwd"), str) else None
         try:
-            stat = path.stat()
+            sessions.append(SessionInfo.from_file("pi", session_id, path, cwd, home))
         except OSError:
             continue
-        session_id = header.get("id") or header.get("sessionId") or path.stem
-        sessions.append(
-            SessionInfo(
-                agent="pi",
-                id=str(session_id),
-                path=path,
-                cwd=header.get("cwd") if isinstance(header.get("cwd"), str) else None,
-                updated=stat.st_mtime,
-                size=stat.st_size,
-            )
-        )
     return sorted(sessions, key=lambda s: s.updated, reverse=True)
 
 
 def fork_pi_session(session: SessionInfo) -> SessionInfo:
+    source = require_session_file(session)
     new_id = new_session_id()
-    target = session.path.parent / f"{session.path.stem}-{new_id[:8]}.jsonl"
-    lines = session.path.read_text(encoding="utf-8").splitlines(keepends=True)
+    target = source.parent / f"{source.stem}-{new_id[:8]}.jsonl"
+    lines = source.read_text(encoding="utf-8").splitlines(keepends=True)
     if not lines:
         raise SessionError(f"session {session.id} is empty")
     try:
@@ -258,18 +238,10 @@ def fork_pi_session(session: SessionInfo) -> SessionInfo:
         raise SessionError(f"session {session.id} has an unreadable header") from None
     if isinstance(header, dict):
         header["id"] = new_id
-        header["timestamp"] = datetime.now(UTC).isoformat(timespec="seconds")
+        header["timestamp"] = now_iso()
         lines[0] = json.dumps(header, separators=(",", ":")) + "\n"
     target.write_text("".join(lines), encoding="utf-8")
-    stat = target.stat()
-    return SessionInfo(
-        agent="pi",
-        id=new_id,
-        path=target,
-        cwd=session.cwd,
-        updated=stat.st_mtime,
-        size=stat.st_size,
-    )
+    return SessionInfo.from_file("pi", new_id, target, session.cwd, session.home)
 
 
 # --- MCP ---------------------------------------------------------------------
@@ -373,20 +345,14 @@ class PiAgent(AgentSpec):
         except KeyError, ValueError, TypeError:
             raise AgentError(f"image/package-lock.json does not pin {PI_PACKAGE}") from None
 
-    def has_sessions(self, paths: Paths, project: str, start_dir: Path) -> bool:
-        return has_pi_sessions(agent_dir(paths, project), start_dir)
-
     def sessions(self, paths: Paths, project: str) -> list[SessionInfo]:
-        return list_pi_sessions(agent_dir(paths, project))
+        return list_pi_sessions(agent_dir(paths, project), paths.project_home(project))
 
     def resume_session_args(self, ctx: LaunchContext, session: SessionInfo) -> tuple[str, ...]:
         return ("--session", ctx.container_path(session.path))
 
-    def fork_session(self, paths: Paths, project: str, session: SessionInfo) -> SessionInfo:
+    def fork_session(self, session: SessionInfo) -> SessionInfo:
         return fork_pi_session(session)
-
-    def mcp_config(self, definition: Definition) -> dict[str, Any]:
-        return to_pi(definition)
 
     def mcp_file(self, paths: Paths, project: str) -> Path:
         return agent_dir(paths, project) / "mcp.json"

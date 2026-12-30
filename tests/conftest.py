@@ -4,6 +4,10 @@ import os
 from pathlib import Path
 
 import pytest
+from click.testing import CliRunner, Result
+from helpers import SECRET, CliRunnerFn
+
+from jail.cli import cli
 
 
 @pytest.fixture(autouse=True)
@@ -34,17 +38,13 @@ def jail_home(tmp_path: Path) -> Path:
 
 
 @pytest.fixture
-def run_cli(host_home: Path, jail_home: Path, monkeypatch: pytest.MonkeyPatch) -> object:
-    """Invoke jail in-process, starting in ~/code/repo-a by default."""
-    from click.testing import CliRunner
-
-    from jail.cli import cli
-
+def run_cli(host_home: Path, jail_home: Path, monkeypatch: pytest.MonkeyPatch) -> CliRunnerFn:
+    """Invoke jail in-process, starting in ~/code/repo-a (a repo) by default."""
     env: dict[str, str | None] = {
         "HOME": str(host_home),
         "JAIL_HOME": str(jail_home),
         "JAIL_PROJECT": None,
-        "UNSLOTH_API_KEY": "fake-test-key-value",
+        "UNSLOTH_API_KEY": SECRET,
         "EDITOR": "true",
         "VISUAL": None,
     }
@@ -53,7 +53,7 @@ def run_cli(host_home: Path, jail_home: Path, monkeypatch: pytest.MonkeyPatch) -
         *args: str,
         extra_env: dict[str, str | None] | None = None,
         cwd: Path | None = None,
-    ) -> object:
+    ) -> Result:
         monkeypatch.chdir(cwd or host_home / "code" / "repo-a")
         return CliRunner().invoke(cli, list(args), env={**env, **(extra_env or {})})
 

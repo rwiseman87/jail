@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from jail.config import ConfigError
-from jail.fsutil import atomic_write_text
+from jail.fsutil import atomic_write_text, ensure_private_dir
 from jail.paths import Paths
 
 BRIEF_TEMPLATE = """# Project brief: {project}
@@ -40,8 +40,8 @@ def read_text_lenient(path: Path) -> str | None:
         return None
 
 
-def _notes_section(title: str, notes: list[tuple[str, Path, str]]) -> str:
-    body = "\n\n".join(f"### {stamp}\n\n{text.strip()}" for stamp, _, text in notes)
+def _notes_section(title: str, notes: list[tuple[str, str]]) -> str:
+    body = "\n\n".join(f"### {stamp}\n\n{text.strip()}" for stamp, text in notes)
     return f"## {title}\n\n{body}"
 
 
@@ -76,16 +76,16 @@ def write_context(paths: Paths, project: str) -> Path:
     return target
 
 
-def recent_notes(root: Path, limit: int = NOTE_LIMIT) -> list[tuple[str, Path, str]]:
-    """The notes in root, newest first: (timestamp-ish filename, path, text)."""
+def recent_notes(root: Path, limit: int = NOTE_LIMIT) -> list[tuple[str, str]]:
+    """The notes in root, newest first: (timestamp-ish filename, text)."""
     if not root.is_dir():
         return []
-    notes: list[tuple[str, Path, str]] = []
+    notes: list[tuple[str, str]] = []
     for path in sorted(root.glob("*.md"), key=lambda path: path.name, reverse=True):
         text = read_text_lenient(path)
         if text is None:
             continue
-        notes.append((path.stem, path, text))
+        notes.append((path.stem, text))
         if len(notes) >= limit:
             break
     return notes
@@ -105,6 +105,20 @@ def add_note(root: Path, text: str) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     path = root / f"{stamp}-{_slug(content)}-{secrets.token_hex(2)}.md"
     atomic_write_text(path, content + "\n")
+    return path
+
+
+def brief_file(paths: Paths, project: str | None) -> Path:
+    """The project's brief, or the global one for project None."""
+    return paths.global_brief_file if project is None else paths.brief_file(project)
+
+
+def write_brief(paths: Paths, project: str | None, text: str) -> Path:
+    """Replace the project's brief (the global one for project None) with text."""
+    if project is None:
+        ensure_private_dir(paths.home)
+    path = brief_file(paths, project)
+    atomic_write_text(path, text)
     return path
 
 

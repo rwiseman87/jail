@@ -10,6 +10,7 @@ import fcntl
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import IO
 
 from jail.fsutil import ensure_private_dir
 
@@ -24,7 +25,7 @@ class ProjectLock:
     def __init__(self, project_dir: Path, project: str) -> None:
         self.path = project_dir / ".lock"
         self.project = project
-        self._handle: object | None = None
+        self._handle: IO[str] | None = None
 
     def acquire(self) -> None:
         ensure_private_dir(self.path.parent)
@@ -45,9 +46,20 @@ class ProjectLock:
         if handle is None:
             return
         try:
-            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)  # type: ignore[attr-defined]
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
         finally:
-            handle.close()  # type: ignore[attr-defined]
+            handle.close()
+
+
+def project_in_use(project_dir: Path) -> bool:
+    """True if a jail run holds the project's lock right now."""
+    lock = ProjectLock(project_dir, project_dir.name)
+    try:
+        lock.acquire()
+    except ProjectLockError:
+        return True
+    lock.release()
+    return False
 
 
 @contextmanager

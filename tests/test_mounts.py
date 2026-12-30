@@ -1,11 +1,21 @@
 from __future__ import annotations
 
+import os
+import sys
 from pathlib import Path
 
 import pytest
 
+import jail
 from jail.config import Mount
-from jail.mounts import MountError, ResolvedMount, plan_start, resolve_mount, resolve_mounts
+from jail.mounts import (
+    MountError,
+    ResolvedMount,
+    jail_code_paths,
+    plan_start,
+    resolve_mount,
+    resolve_mounts,
+)
 
 
 def test_refuses_credential_dirs_in_any_spelling(host_home: Path, jail_home: Path) -> None:
@@ -19,6 +29,20 @@ def test_refuses_credential_dirs_in_any_spelling(host_home: Path, jail_home: Pat
         host_home / "code" / "link-to-ssh",  # a symlink into one
         Path("/"),
         jail_home,  # jail's own config and project state
+    ):
+        with pytest.raises(MountError, match="sensitive"):
+            resolve_mount(Mount(path=str(path)), host_home, jail_home)
+
+
+def test_refuses_dirs_holding_the_code_jail_runs_on_the_host(
+    host_home: Path, jail_home: Path
+) -> None:
+    package = Path(jail.__file__).resolve().parent
+    assert package in [Path(os.path.realpath(p)) for p in jail_code_paths()]
+    for path in (
+        package,  # with an editable install, the checkout's own source
+        package.parent,  # a dir that contains it, such as the checkout or ~/github
+        Path(sys.prefix),  # the venv that imports jail
     ):
         with pytest.raises(MountError, match="sensitive"):
             resolve_mount(Mount(path=str(path)), host_home, jail_home)

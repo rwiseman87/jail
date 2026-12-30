@@ -2,96 +2,95 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import time
 from pathlib import Path
-from typing import Any
 
-from click.testing import Result
+import pytest
+from helpers import CliRunnerFn, after_image, last_argv, ok, write_claude_session, write_pi_session
 
 from jail.sessions import list_named
 
 
-def _ok(result: Result) -> str:
-    assert result.exit_code == 0, result.output
-    return result.output
-
-
-def _argv(output: str) -> list[str]:
-    return shlex.split(output.strip().splitlines()[-1])
-
-
-def _after_image(argv: list[str]) -> list[str]:
-    return argv[argv.index("jail:latest") + 1 :]
-
-
-def _write_pi_session(home: Path, project: str, session_id: str, cwd: Path, text: str) -> Path:
-    agent = home / "projects" / project / "home" / ".pi" / "agent" / "sessions"
-    group = agent / "group"
-    group.mkdir(parents=True, exist_ok=True)
-    path = group / f"{session_id}.jsonl"
-    lines = [
-        json.dumps({"type": "session", "id": session_id, "cwd": str(cwd)}),
-        json.dumps({"type": "message", "text": text}),
-    ]
-    path.write_text("\n".join(lines) + "\n")
-    return path
-
-
-def _write_claude_session(home: Path, project: str, session_id: str, cwd: Path, text: str) -> Path:
-    name = "".join(ch if ch.isalnum() else "-" for ch in str(cwd))
-    root = home / "projects" / project / "home" / ".claude" / "projects" / name
-    root.mkdir(parents=True, exist_ok=True)
-    path = root / f"{session_id}.jsonl"
-    path.write_text(
-        json.dumps({"type": "summary", "cwd": str(cwd), "sessionId": session_id})
-        + "\n"
-        + json.dumps({"type": "message", "text": text, "sessionId": session_id})
-        + "\n"
-    )
-    return path
-
-
-def test_session_list_search_and_name(run_cli: Any, jail_home: Path, host_home: Path) -> None:
-    _ok(run_cli("init"))
+def test_session_list_search_and_name(
+    run_cli: CliRunnerFn, jail_home: Path, host_home: Path
+) -> None:
+    ok(run_cli("init"))
     cwd = host_home / "code" / "repo-a"
-    _write_pi_session(jail_home, "default", "pi-1111", cwd, "fix the flaky parser")
-    _write_claude_session(jail_home, "default", "claude-2222", cwd, "review the parser")
+    write_pi_session(jail_home, "default", "pi-1111", cwd, "fix the flaky parser")
+    write_claude_session(jail_home, "default", "claude-2222", cwd, "review the parser")
 
-    listing = _ok(run_cli("session", "list"))
+    listing = ok(run_cli("session", "list"))
     assert "pi-1111" in listing and "claude-2222" in listing
     assert str(cwd) in listing
 
-    found = _ok(run_cli("session", "search", "flaky"))
+    found = ok(run_cli("session", "search", "flaky"))
     assert "pi-1111" in found and "fix the flaky parser" in found
     assert "claude-2222" not in found
 
-    _ok(run_cli("session", "name", "parsers", "pi-1111"))
-    assert "parsers" in _ok(run_cli("session", "list"))
+    ok(run_cli("session", "name", "parsers", "pi-1111"))
+    assert "parsers" in ok(run_cli("session", "list"))
     named = list_named(jail_home / "projects" / "default")
     assert named["parsers"].session_id == "pi-1111"
-    argv = _argv(_ok(run_cli("pi", "--session", "parsers", "--dry-run", extra_env=None)))
-    after = _after_image(argv)
+    argv = last_argv(ok(run_cli("pi", "--session", "parsers", "--dry-run", extra_env=None)))
+    after = after_image(argv)
     assert "--session" in after
     assert any("/home/jail/.pi/agent/sessions/" in arg for arg in after)
 
+    # A name records its agent, so it needs no --agent, whichever agent that is.
+    ok(run_cli("session", "name", "reviews", "claude-2222"))
+    ok(run_cli("session", "name", "reviews-too", "reviews"))
+    assert list_named(jail_home / "projects" / "default")["reviews-too"].agent == "claude"
+    refused = run_cli("session", "name", "other", "reviews", "--agent", "pi")
+    assert refused.exit_code == 1 and "belongs to claude" in refused.output
+
+
+def test_launch_resumes_by_id_or_continues(
+    run_cli: CliRunnerFn, jail_home: Path, host_home: Path
+) -> None:
+    ok(run_cli("init"))
+    cwd = host_home / "code" / "repo-a"
+    write_pi_session(jail_home, "default", "pi-1111", cwd, "hello")
+    write_claude_session(jail_home, "default", "claude-2222", cwd, "hello")
+
+    pi = after_image(last_argv(ok(run_cli("pi", "--resume", "pi-1111", "--dry-run"))))
+    assert pi[-2] == "--session" and pi[-1].endswith("/.pi/agent/sessions/group/pi-1111.jsonl")
+    claude = after_image(last_argv(ok(run_cli("claude", "--resume", "claude-2222", "--dry-run"))))
+    assert claude[-2:] == ["--resume", "claude-2222"]
+    assert after_image(last_argv(ok(run_cli("pi", "--continue", "--dry-run"))))[-1] == "--continue"
+
+    assert "no pi session 'nope'" in run_cli("pi", "--resume", "nope", "--dry-run").output
+    both = run_cli("pi", "--resume", "pi-1111", "--continue", "--dry-run")
+    assert both.exit_code != 0 and "cannot be used together" in both.output
+
 
 def test_launching_an_unknown_session_name_starts_new_and_binds(
-    run_cli: Any, jail_home: Path, host_home: Path, launched: list[list[str]]
+    run_cli: CliRunnerFn, jail_home: Path, host_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _ok(run_cli("init"))
-    _ok(run_cli("run", "--session", "fresh"))
-    assert not list_named(jail_home / "projects" / "default")
+    ok(run_cli("init"))
+    cwd = host_home / "code" / "repo-a"
+    write_pi_session(jail_home, "default", "pi-before", cwd)
+
+    def agent_saves_a_session(argv: list[str], env: dict[str, str]) -> None:
+        write_pi_session(jail_home, "default", "pi-new", cwd)
+
+    monkeypatch.setattr("jail.cli.launch._preflight", lambda env, config: None)
+    monkeypatch.setattr("jail.cli.launch.exec_docker", agent_saves_a_session)
+    ok(run_cli("run", "--session", "fresh"))
+    named = list_named(jail_home / "projects" / "default")
+    assert named["fresh"].session_id == "pi-new"
+    # The name now resumes that session.
+    argv = after_image(last_argv(ok(run_cli("run", "--session", "fresh", "--dry-run"))))
+    assert argv[-1].endswith("/pi-new.jsonl")
 
 
 def test_session_fork_keeps_original_and_names_copy(
-    run_cli: Any, jail_home: Path, host_home: Path
+    run_cli: CliRunnerFn, jail_home: Path, host_home: Path
 ) -> None:
-    _ok(run_cli("init"))
+    ok(run_cli("init"))
     cwd = host_home / "code" / "repo-a"
-    original = _write_pi_session(jail_home, "default", "pi-original", cwd, "keep me")
+    original = write_pi_session(jail_home, "default", "pi-original", cwd, "keep me")
     before = original.read_text()
-    output = _ok(run_cli("session", "fork", "pi-original", "--name", "copy"))
+    output = ok(run_cli("session", "fork", "pi-original", "--name", "copy"))
     assert "forked" in output and "copy" in output
     assert original.read_text() == before
     files = list(original.parent.glob("*.jsonl"))
@@ -102,25 +101,58 @@ def test_session_fork_keeps_original_and_names_copy(
     named = list_named(jail_home / "projects" / "default")["copy"]
     assert named.session_id == header["id"]
 
-    claude = _write_claude_session(jail_home, "default", "claude-old", cwd, "hello")
-    assert "forked" in _ok(run_cli("session", "fork", "claude-old"))
+    claude = write_claude_session(jail_home, "default", "claude-old", cwd, "hello")
+    assert "forked" in ok(run_cli("session", "fork", "claude-old"))
     new_claude = [p for p in claude.parent.glob("*.jsonl") if p != claude]
     assert len(new_claude) == 1
     assert json.loads(new_claude[0].read_text().splitlines()[0])["sessionId"] != "claude-old"
 
 
 def test_session_prune_removes_old_sessions_and_names(
-    run_cli: Any, jail_home: Path, host_home: Path
+    run_cli: CliRunnerFn, jail_home: Path, host_home: Path
 ) -> None:
-    _ok(run_cli("init"))
+    ok(run_cli("init"))
     cwd = host_home / "code" / "repo-a"
-    old = _write_pi_session(jail_home, "default", "old-one", cwd, "old")
-    keep = _write_pi_session(jail_home, "default", "new-one", cwd, "new")
+    old = write_pi_session(jail_home, "default", "old-one", cwd, "old")
+    keep = write_pi_session(jail_home, "default", "new-one", cwd, "new")
     old_time = time.time() - 40 * 86400
     os.utime(old, (old_time, old_time))
-    _ok(run_cli("session", "name", "old", "old-one"))
+    ok(run_cli("session", "name", "old", "old-one"))
 
-    output = _ok(run_cli("session", "prune", "--older-than", "30", "--yes"))
+    output = ok(run_cli("session", "prune", "--older-than", "30", "--yes"))
     assert "old-one" in output and "removed name" in output
     assert not old.exists() and keep.exists()
     assert "old" not in list_named(jail_home / "projects" / "default")
+
+
+def test_session_commands_never_follow_symlinks_the_sandbox_plants(
+    run_cli: CliRunnerFn, jail_home: Path, host_home: Path
+) -> None:
+    ok(run_cli("init"))
+    cwd = host_home / "code" / "repo-a"
+    secret = host_home / "secret.txt"
+    secret.write_text("AWS_SECRET=hunter2\n")
+    # A file link into the host, among real sessions.
+    real = write_claude_session(jail_home, "default", "claude-real", cwd, "keep me")
+    (real.parent / "claude-link.jsonl").symlink_to(secret)
+    # The pi sessions dir swapped for a link to a host dir with an old jsonl file.
+    host_dir = host_home / "host-dir"
+    host_dir.mkdir()
+    host_file = host_dir / "notes.jsonl"
+    host_file.write_text("{}\n")
+    os.utime(host_file, (0, 0))
+    (jail_home / "projects" / "default" / "home" / ".pi" / "agent").mkdir(parents=True)
+    (jail_home / "projects" / "default" / "home" / ".pi" / "agent" / "sessions").symlink_to(
+        host_dir
+    )
+
+    listed = ok(run_cli("session", "list"))
+    assert "claude-real" in listed
+    assert "claude-link" not in listed and "notes" not in listed
+    assert "no matches" in ok(run_cli("session", "search", "hunter2"))
+    assert run_cli("session", "fork", "claude-link").exit_code != 0
+    ok(run_cli("session", "prune", "--older-than", "1", "--yes"))
+    assert host_file.exists() and secret.read_text() == "AWS_SECRET=hunter2\n"
+    assert not any(
+        "hunter2" in p.read_text() for p in real.parent.glob("*.jsonl") if not p.is_symlink()
+    )

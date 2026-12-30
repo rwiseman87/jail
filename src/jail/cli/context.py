@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import Path
 from typing import Any
 
 import click
 
 from jail.cli import common
 from jail.config import ConfigError
-from jail.context import add_note, brief_template, read_text_lenient, recent_notes
-from jail.fsutil import ensure_private_dir
+from jail.context import (
+    brief_file,
+    brief_template,
+    read_text_lenient,
+    recent_notes,
+    write_brief,
+)
+from jail.ops.context import notes_dir, save_note
 from jail.paths import Environment
 
 
@@ -31,17 +36,8 @@ def _target(env: Environment, project_name: str | None, global_: bool) -> str | 
         if project_name is not None:
             raise click.UsageError("use --global or --project, not both")
         return None
-    config = common.load(env)
-    project, _ = common.resolve_project(env, config, project_name)
+    project, _ = common.resolve_project(env, project_name)
     return project
-
-
-def _brief_file(env: Environment, project: str | None) -> Path:
-    return env.paths.global_brief_file if project is None else env.paths.brief_file(project)
-
-
-def _notes_dir(env: Environment, project: str | None) -> Path:
-    return env.paths.global_notes_dir if project is None else env.paths.notes_dir(project)
 
 
 def _label(project: str | None) -> str:
@@ -60,7 +56,7 @@ def brief_group() -> None:
 def brief_show(env: Environment, project_name: str | None, global_: bool) -> None:
     """Print the brief."""
     project = _target(env, project_name, global_)
-    path = _brief_file(env, project)
+    path = brief_file(env.paths, project)
     text = read_text_lenient(path)
     if text is None:
         if path.exists():
@@ -77,12 +73,9 @@ def brief_show(env: Environment, project_name: str | None, global_: bool) -> Non
 def brief_edit(env: Environment, project_name: str | None, global_: bool) -> None:
     """Open the brief in $EDITOR, creating it from a template if needed."""
     project = _target(env, project_name, global_)
-    if project is None:
-        ensure_private_dir(env.paths.home)
-    path = _brief_file(env, project)
+    path = brief_file(env.paths, project)
     if not path.exists():
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(brief_template(project), encoding="utf-8")
+        write_brief(env.paths, project, brief_template(project))
     click.edit(filename=str(path))
     click.echo(str(path))
 
@@ -94,7 +87,7 @@ def brief_edit(env: Environment, project_name: str | None, global_: bool) -> Non
 def brief_path(env: Environment, project_name: str | None, global_: bool) -> None:
     """Print the brief's path."""
     project = _target(env, project_name, global_)
-    click.echo(str(_brief_file(env, project)))
+    click.echo(str(brief_file(env.paths, project)))
 
 
 @click.group(name="note")
@@ -115,9 +108,7 @@ def note_add(
 ) -> None:
     """Add a note."""
     project = _target(env, project_name, global_)
-    if project is None:
-        ensure_private_dir(env.paths.home)
-    path = add_note(_notes_dir(env, project), " ".join(text))
+    path = save_note(env, project, " ".join(text))
     click.echo(f"added note {path.stem}")
 
 
@@ -129,11 +120,11 @@ def note_add(
 def note_list(env: Environment, project_name: str | None, global_: bool, limit: int) -> None:
     """List recent notes, newest first."""
     project = _target(env, project_name, global_)
-    notes = recent_notes(_notes_dir(env, project), limit=limit)
+    notes = recent_notes(notes_dir(env, project), limit=limit)
     if not notes:
         click.echo(f"no notes in {_label(project)}")
         return
-    for stamp, _, text in notes:
+    for stamp, text in notes:
         first = text.strip().splitlines()[0] if text.strip() else ""
         click.echo(f"{stamp}  {first}")
 
@@ -145,7 +136,7 @@ def note_list(env: Environment, project_name: str | None, global_: bool, limit: 
 def note_path(env: Environment, project_name: str | None, global_: bool) -> None:
     """Print the notes directory."""
     project = _target(env, project_name, global_)
-    click.echo(str(_notes_dir(env, project)))
+    click.echo(str(notes_dir(env, project)))
 
 
 COMMANDS: tuple[click.Command, ...] = (brief_group, note_group)

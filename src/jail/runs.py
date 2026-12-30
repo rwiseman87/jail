@@ -20,10 +20,6 @@ def new_run_id() -> str:
     return f"{stamp}-{secrets.token_hex(3)}"
 
 
-def now_iso() -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
-
-
 @dataclass
 class RunRecord:
     id: str
@@ -40,9 +36,6 @@ class RunRecord:
     command: list[str] = field(default_factory=list)
     finished_at: str | None = None
     exit_code: int | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> RunRecord:
@@ -65,34 +58,28 @@ def run_log_path(home: Path, run_id: str) -> Path:
 def save_run(home: Path, record: RunRecord) -> None:
     atomic_write_text(
         run_record_path(home, record.id),
-        json.dumps(record.to_dict(), indent=2, sort_keys=True) + "\n",
+        json.dumps(asdict(record), indent=2, sort_keys=True) + "\n",
     )
 
 
-def load_run(home: Path, run_id: str) -> RunRecord | None:
-    path = run_record_path(home, run_id)
+def _read_record(path: Path) -> RunRecord | None:
+    """The record at path, or None when it is missing or damaged."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except OSError, ValueError:
+        return RunRecord.from_dict(data) if isinstance(data, dict) else None
+    except OSError, ValueError, TypeError:
         return None
-    return RunRecord.from_dict(data) if isinstance(data, dict) else None
+
+
+def load_run(home: Path, run_id: str) -> RunRecord | None:
+    return _read_record(run_record_path(home, run_id))
 
 
 def list_runs(home: Path) -> list[RunRecord]:
     root = runs_dir(home)
     if not root.is_dir():
         return []
-    records: list[RunRecord] = []
-    for path in root.glob("*.json"):
-        try:
-            data = json.loads(path.read_text(encoding="utf-8"))
-        except OSError, ValueError:
-            continue
-        if isinstance(data, dict):
-            try:
-                records.append(RunRecord.from_dict(data))
-            except TypeError:
-                continue
+    records = [r for r in map(_read_record, root.glob("*.json")) if r is not None]
     return sorted(records, key=lambda record: (record.started_at, record.id), reverse=True)
 
 

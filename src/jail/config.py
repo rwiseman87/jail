@@ -97,14 +97,6 @@ class AgentSettings(_Strict):
     endpoint: Name = ACCOUNT_ENDPOINT
 
 
-class PiSettings(AgentSettings):
-    """Settings that apply only when the project runs pi."""
-
-
-class ClaudeSettings(AgentSettings):
-    """Settings that apply only when the project runs Claude Code."""
-
-
 class Project(_Strict):
     """A sandbox setup. One settings field per agent."""
 
@@ -112,8 +104,8 @@ class Project(_Strict):
     env: dict[EnvName, str] = Field(default_factory=dict)
     pass_env: list[EnvName] = Field(default_factory=list)
     resources: Resources = Field(default_factory=Resources)
-    pi: PiSettings = Field(default_factory=PiSettings)
-    claude: ClaudeSettings = Field(default_factory=ClaudeSettings)
+    pi: AgentSettings = Field(default_factory=AgentSettings)
+    claude: AgentSettings = Field(default_factory=AgentSettings)
 
     @model_validator(mode="after")
     def _check_env_names(self) -> Project:
@@ -155,9 +147,6 @@ class ImageBuild(_Strict):
     extra_packages: list[Annotated[str, Field(pattern=DEB_PACKAGE_PATTERN)]] = Field(
         default_factory=list
     )
-
-
-CONFIG_VERSION = 2
 
 
 class Config(_Strict):
@@ -207,12 +196,20 @@ class Config(_Strict):
             raise ConfigError(f"unknown project {name!r} (known: {known})") from None
 
 
-def format_validation_error(error: ValidationError) -> str:
-    lines = []
-    for item in error.errors():
-        location = ".".join(str(part) for part in item["loc"]) or "<root>"
-        lines.append(f"  {location}: {str(item['msg']).removeprefix('Value error, ')}")
-    return "invalid config:\n" + "\n".join(lines)
+def validation_reasons(error: ValidationError) -> list[tuple[str, str]]:
+    """(location, message) for each problem, without pydantic's "Value error, " prefix."""
+    return [
+        (
+            ".".join(str(part) for part in item["loc"]) or "<root>",
+            str(item["msg"]).removeprefix("Value error, "),
+        )
+        for item in error.errors()
+    ]
+
+
+def format_validation_error(error: ValidationError, what: str = "config") -> str:
+    lines = [f"  {location}: {message}" for location, message in validation_reasons(error)]
+    return f"invalid {what}:\n" + "\n".join(lines)
 
 
 def read_document(path: Path) -> TOMLDocument:

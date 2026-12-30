@@ -9,7 +9,7 @@ from pathlib import Path
 
 import click
 
-from jail.agents import REGISTRY, image_file_names, specs
+from jail.agents import REGISTRY, specs
 from jail.agents.base import (
     Check,
     DoctorContext,
@@ -18,26 +18,24 @@ from jail.agents.base import (
     served_models,
     served_models_check,
 )
-from jail.catalog import hidden_skills, unshared_skills
+from jail.catalog import skills_in, unshared_skills
 from jail.cli import common
 from jail.config import Config, Project
 from jail.docker import (
     RunPlan,
     build_run_argv,
     container_name,
-    context_hash,
     docker_available,
     http_status_command,
-    image_labels,
-    image_problems,
     kill_container,
     new_name_suffix,
-    read_image_files,
     run_captured,
     uv_volume_name,
 )
 from jail.mcp import McpError, load_project_definition, without_unset
 from jail.mounts import MountError, outside_shared_roots, resolve_mount
+from jail.ops.image import image_status
+from jail.ops.projects import create_project_state
 from jail.paths import Environment
 
 PROBE_TIMEOUT_SECONDS = 60
@@ -88,40 +86,8 @@ def _in_sandbox(
         return subprocess.CompletedProcess(argv, 124, "", "timed out")
 
 
-def _probe_reachability(
-    env: Environment, config: Config, project_name: str, project: Project, url: str
-) -> str:
-    """HTTP status for url as seen from a sandbox container ("000" if unreachable)."""
-    result = _in_sandbox(env, config, project_name, project, http_status_command(url))
-    return result.stdout.strip() or "000"
-
-
-def _list_models(
-    env: Environment,
-    config: Config,
-    project_name: str,
-    project: Project,
-    url: str,
-    key_var: str | None,
-) -> list[str] | None:
-    """The models an OpenAI-style /models URL serves, as seen from the sandbox."""
-    command = ("sh", "-c", LIST_MODELS_SCRIPT, "sh", key_var or "", url)
-    env_names = (key_var,) if key_var else ()
-    result = _in_sandbox(env, config, project_name, project, command, env_names)
-    if result.returncode != 0:
-        return None
-    try:
-        return served_models(json.loads(result.stdout))
-    except ValueError:
-        return None
-
-
 def _check_image(env: Environment, config: Config) -> tuple[list[Check], bool]:
-    fingerprint = context_hash(
-        read_image_files(image_file_names()), config.image_build.extra_packages, env.uid, env.gid
-    )
-    labels = image_labels(config.image)
-    problems = image_problems(labels, fingerprint, env.uid, env.gid)
+    labels, problems = image_status(env, config)
     if problems or labels is None:
         return [("FAIL", f"image {config.image}: {'; '.join(problems)}")], False
     versions = ", ".join(f"{spec.label} {labels.get(spec.version_label)}" for spec in specs())
@@ -232,7 +198,7 @@ def _check_skills(env: Environment, name: str) -> list[Check]:
         label = REGISTRY[agent].label
         results.append(("WARN", f"skill {skill} loads in {label} only; move it to {shared}"))
     home_skills = env.paths.shared_skills_dir(name)
-    for skill in hidden_skills(env.paths, name):
+    for skill in skills_in(home_skills):
         results.append(
             ("WARN", f"skill {skill} in {home_skills} is hidden by {shared}; move it there")
         )
@@ -245,7 +211,7 @@ def _check_skills(env: Environment, name: str) -> list[Check]:
 def doctor(env: Environment, project_name: str | None) -> None:
     """Check Docker, the image, mounts, keys, endpoints, each agent's config, MCP and skills."""
     config = common.load(env)
-    name, project = common.resolve_project(env, config, project_name)
+    name, project = common.resolve_project(env, project_name, config)
     results: list[Check] = [("OK", f"config {env.paths.config_file}, project {name}")]
 
     daemon = docker_available()
@@ -258,15 +224,26 @@ def doctor(env: Environment, project_name: str | None) -> None:
     results.extend(_check_pass_env(env, project))
 
     def probe(url: str) -> str:
-        return _probe_reachability(env, config, name, project, url)
+        """HTTP status for url as seen from a sandbox container ("000" if unreachable)."""
+        result = _in_sandbox(env, config, name, project, http_status_command(url))
+        return result.stdout.strip() or "000"
 
     def list_models(url: str, key_var: str | None) -> list[str] | None:
-        return _list_models(env, config, name, project, url, key_var)
+        """The models an OpenAI-style /models URL serves, as seen from the sandbox."""
+        command = ("sh", "-c", LIST_MODELS_SCRIPT, "sh", key_var or "", url)
+        env_names = (key_var,) if key_var else ()
+        result = _in_sandbox(env, config, name, project, command, env_names)
+        if result.returncode != 0:
+            return None
+        try:
+            return served_models(json.loads(result.stdout))
+        except ValueError:
+            return None
 
     sandbox_usable = daemon and image_ok
     if sandbox_usable:
         # The probes mount the project home, which a project added by hand lacks.
-        common.create_project_state(env, name)
+        create_project_state(env, name)
     for spec in specs():
         # What a launch forwards: pass_env, plus the keys of the agent's endpoints.
         selected = project.endpoint_for(spec.name)

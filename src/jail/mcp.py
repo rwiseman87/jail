@@ -2,7 +2,7 @@
 
 One shared definition holds the servers every project gets; a project can add
 its own on top. Each agent converts the result into its own format on every
-launch (see `AgentSpec.mcp_config` and `write_mcp` in `jail.agents`). A server
+launch (see `AgentSpec.write_mcp` in `jail.agents`). A server
 whose `${VAR}`s are not set on the host is left out of that launch.
 
 Both files live outside every sandbox home, so an agent cannot add servers to
@@ -25,8 +25,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
 
-from jail.config import AGENTS, Agent, EnvName, is_reserved_env
-from jail.fsutil import atomic_write_text, require_not_dir, require_within
+from jail.config import AGENTS, Agent, EnvName, format_validation_error, is_reserved_env
+from jail.fsutil import atomic_write_text
 from jail.paths import Paths
 
 SERVER_NAME_PATTERN = r"^[A-Za-z0-9_-]+$"
@@ -161,11 +161,6 @@ class Server(_Model):
     def delivered_to(self, agent: Agent) -> bool:
         return self.enabled and agent in self.agents
 
-    def agent_block(self, agent: Agent) -> dict[str, Any]:
-        """This server's agent-only keys for agent."""
-        block: dict[str, Any] = getattr(self, agent)
-        return block
-
 
 class Definition(_Model):
     mcp_servers: dict[ServerName, Server] = Field(default_factory=dict)
@@ -205,19 +200,22 @@ def merge(shared: Definition | None, own: Definition | None) -> Definition | Non
     )
 
 
-def without_unset(
-    definition: Definition, host_env: Mapping[str, str]
-) -> tuple[Definition, dict[str, list[str]]]:
-    """The definition without the servers whose ${VAR}s are not set, and what each lacks.
+def missing_vars(server: Server, host_env: Mapping[str, str]) -> list[str]:
+    """The server's ${VAR}s a launch can't forward because the host doesn't set them.
 
     Variables jail sets itself (HOME and the like) come from the container, not the host.
     """
+    return [v for v in sorted(server.env_vars()) if not is_reserved_env(v) and not host_env.get(v)]
+
+
+def without_unset(
+    definition: Definition, host_env: Mapping[str, str]
+) -> tuple[Definition, dict[str, list[str]]]:
+    """The definition without the servers whose ${VAR}s are not set, and what each lacks."""
     kept: dict[str, Server] = {}
     skipped: dict[str, list[str]] = {}
     for name, server in definition.mcp_servers.items():
-        missing = [
-            v for v in sorted(server.env_vars()) if not is_reserved_env(v) and not host_env.get(v)
-        ]
+        missing = missing_vars(server, host_env)
         if missing and server.enabled:
             skipped[name] = missing
         else:
@@ -225,20 +223,8 @@ def without_unset(
     return definition.model_copy(update={"mcp_servers": kept}), skipped
 
 
-def validation_reasons(error: ValidationError) -> list[tuple[str, str]]:
-    """(location, message) for each problem, without pydantic's "Value error, " prefix."""
-    return [
-        (
-            ".".join(str(part) for part in item["loc"]) or "<root>",
-            str(item["msg"]).removeprefix("Value error, "),
-        )
-        for item in error.errors()
-    ]
-
-
 def _format_error(source: str, error: ValidationError) -> str:
-    lines = [f"  {location}: {message}" for location, message in validation_reasons(error)]
-    return f"invalid MCP definition {source}:\n" + "\n".join(lines)
+    return format_validation_error(error, f"MCP definition {source}")
 
 
 def parse_definition(text: str, source: str) -> Definition:
@@ -278,7 +264,7 @@ def load_project_definition(paths: Paths, project: str) -> Definition | None:
 def dump_definition(definition: Definition) -> str:
     data = definition.model_dump(mode="json", exclude_defaults=True)
     data.setdefault("mcpServers", {})
-    return json.dumps(data, indent=2) + "\n"
+    return render(data)
 
 
 def save_definition(path: Path, definition: Definition) -> None:
@@ -347,17 +333,3 @@ class OwnedFile:
     def write(self, text: str) -> None:
         atomic_write_text(self.target, text, within=self.home)
         atomic_write_text(self.hash_file, _sha256(text.encode()) + "\n")
-
-
-def write_flag_file(target: Path, data: dict[str, Any], home: Path) -> bool:
-    """Write an MCP file passed to the agent by flag. False (and removed) if it has no servers.
-
-    target is in the project home; a symlink must not lead the write outside it.
-    """
-    require_within(target.parent, home)
-    require_not_dir(target)
-    if not data.get("mcpServers"):
-        target.unlink(missing_ok=True)
-        return False
-    atomic_write_text(target, render(data))
-    return True

@@ -6,6 +6,7 @@ import click
 
 from jail.cli import (
     common,
+    console,
     context,
     doctor,
     endpoints,
@@ -44,6 +45,7 @@ for _command in (
     *skills.COMMANDS,
     *doctor.COMMANDS,
     *observability.COMMANDS,
+    *console.COMMANDS,
     *sessions.COMMANDS,
     *launch.commands(),
 ):

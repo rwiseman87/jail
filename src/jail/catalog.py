@@ -33,8 +33,3 @@ def unshared_skills(paths: Paths, project: str) -> list[tuple[str, Agent]]:
             if not (home / rel).is_symlink():
                 found += [(name, spec.name) for name in skills_in(home / rel)]
     return found
-
-
-def hidden_skills(paths: Paths, project: str) -> list[str]:
-    """Skills in the project home's own ~/.agents/skills, which the shared mount hides."""
-    return skills_in(paths.shared_skills_dir(project))

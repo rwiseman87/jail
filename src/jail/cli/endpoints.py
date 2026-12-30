@@ -2,10 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
-
 import click
-from pydantic import ValidationError
 
 from jail.agents import specs
 from jail.cli import common
@@ -13,15 +10,9 @@ from jail.config import (
     ACCOUNT_ENDPOINT,
     AGENTS,
     Agent,
-    ConfigError,
-    Endpoint,
-    format_validation_error,
-    read_document,
-    remove_endpoint,
-    set_agent_endpoint,
-    set_endpoint,
-    write_document,
 )
+from jail.ops.endpoints import delete_endpoint, save_endpoint
+from jail.ops.settings import use_endpoint
 from jail.paths import Environment
 
 
@@ -42,7 +33,7 @@ def endpoint_group() -> None:
 def endpoint_list(env: Environment, project_name: str | None) -> None:
     """List endpoints, and which agents of the project use each by default."""
     config = common.load(env)
-    name, project = common.resolve_project(env, config, project_name)
+    name, project = common.resolve_project(env, project_name, config)
 
     def users(endpoint_name: str) -> str:
         agents = [s.name for s in specs() if project.endpoint_for(s.name) == endpoint_name]
@@ -86,16 +77,8 @@ def endpoint_add(
     Settings only one agent has go in [endpoints.NAME.pi] or
     [endpoints.NAME.claude] in the config (`jail config edit`).
     """
-    data: dict[str, Any] = {"url": url, "key": key_var, "model": model}
-    if only is not None:
-        data["agents"] = [only]
-    try:
-        endpoint = Endpoint.model_validate({k: v for k, v in data.items() if v is not None})
-    except ValidationError as exc:
-        raise ConfigError(format_validation_error(exc)) from None
-    doc = read_document(env.paths.config_file)
-    set_endpoint(doc, endpoint_name, endpoint, replace)
-    write_document(env.paths.config_file, doc)
+    agents = [only] if only is not None else []
+    endpoint = save_endpoint(env, endpoint_name, url, key_var, model, agents, replace)
     click.echo(f"added endpoint {endpoint_name} ({', '.join(endpoint.agents)})")
     click.echo(f"  make it a project's default with `jail endpoint use {endpoint_name}`")
 
@@ -113,14 +96,8 @@ def endpoint_use(
     env: Environment, endpoint_name: str, agent: Agent | None, project_name: str | None
 ) -> None:
     """Make NAME the project's default endpoint ('account': the agent's own sign-in)."""
-    config = common.load(env)
-    name, _ = common.resolve_project(env, config, project_name)
-    endpoint = config.endpoints.get(endpoint_name)
-    agents = [agent] if agent else (endpoint.agents if endpoint else list(AGENTS))
-    doc = read_document(env.paths.config_file)
-    for each in agents:
-        set_agent_endpoint(doc, name, each, endpoint_name)
-    write_document(env.paths.config_file, doc)
+    name, _ = common.resolve_project(env, project_name)
+    agents = use_endpoint(env, name, endpoint_name, [agent] if agent else [])
     click.echo(f"project {name}: default endpoint for {', '.join(agents)} is now {endpoint_name}")
 
 
@@ -129,9 +106,7 @@ def endpoint_use(
 @click.pass_obj
 def endpoint_remove(env: Environment, endpoint_name: str) -> None:
     """Remove an endpoint. Projects that use it must switch first (`jail endpoint use`)."""
-    doc = read_document(env.paths.config_file)
-    remove_endpoint(doc, endpoint_name)
-    write_document(env.paths.config_file, doc)
+    delete_endpoint(env, endpoint_name)
     click.echo(f"removed endpoint {endpoint_name}")
 
 
