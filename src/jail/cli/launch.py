@@ -33,6 +33,7 @@ from jail.config import (
     read_document,
     write_document,
 )
+from jail.context import write_context
 from jail.docker import (
     DockerError,
     RunPlan,
@@ -325,6 +326,7 @@ def _launch(
                 each.write_mcp(env.paths, name, definition)
             for each, offered, selected in endpoint_files:
                 each.write_endpoints(env.paths, name, offered, selected)
+            write_context(env.paths, name)
             save_run(env.paths.home, record)
             started = False
             try:

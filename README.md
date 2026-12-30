@@ -28,6 +28,7 @@ See [docs/threat-model.md](docs/threat-model.md) for what the sandbox does and d
 - [Endpoints](#endpoints)
 - [MCP servers](#mcp-servers)
 - [Skills](#skills)
+- [Project context](#project-context)
 - [Sessions](#sessions)
 - [Runs and observability](#runs-and-observability)
 - [Python and uv in the sandbox](#python-and-uv-in-the-sandbox)
@@ -323,6 +324,25 @@ One skills dir, `~/.config/jail/skills/<skill>/SKILL.md` (`jail skills path`), i
 - **Agent-only skills:** pi's `~/.pi/agent/skills` in a project home stays pi-only. If `~/.claude/skills` is a real directory instead of the link, its skills are Claude Code-only and the shared ones are not visible to Claude Code. `jail doctor` lists both cases, and skills left in a project home's own `.agents/skills`, which the shared dir now hides.
 - Your host's `~/.pi`, `~/.agents` and `~/.claude` are not visible in the sandbox.
 
+## Project context
+
+Each project can have a brief and timestamped notes, managed on the host and
+rendered into `~/.jail/context.md` inside the sandbox on every launch. Agents
+can read the brief and notes there, but cannot change the copies in the jail
+home.
+
+```sh
+jail brief edit -P work      # create/edit brief.md in $EDITOR
+jail brief show -P work
+jail note add -P work "Tests use pytest, not unittest"
+jail note list -P work
+```
+
+The context bundle includes the brief and up to 20 recent notes, newest first.
+It is written inside the project lock just before each real run, so it never
+contains secrets or environment values. `jail brief path` and `jail note path`
+print the host locations.
+
 ## Sessions
 
 jail can list, search, name, fork and prune the sessions each agent saves in the
@@ -388,6 +408,8 @@ The image has uv and no system Python. uv downloads the Python version a Python 
 | `jail endpoint list` / `add NAME --url URL [--key VAR] [--model ID] [--only AGENT]` / `use NAME [--agent AGENT]` / `remove NAME` | Manage the endpoints, and which one each agent of a project uses by default. |
 | `jail mcp add` / `remove NAME` / `list` / `path` / `edit` / `import [--agent pi] [--from FILE] [--replace]` | Manage the shared MCP servers, or a project's own with `-P NAME`. |
 | `jail skills path` / `list` | Locate or list the shared skills dir. |
+| `jail brief show` / `edit` / `path` | Show, edit, or locate the project brief. |
+| `jail note add TEXT` / `list` / `path` | Add, list, or locate project notes included in the context bundle. |
 | `jail session list` / `search QUERY` / `name NAME REF` / `unname NAME` / `fork REF [--name NAME]` / `prune [--older-than DAYS] --yes` | Manage saved sessions and session names. |
 | `jail history` / `logs [RUN_ID]` / `ps` / `last` | Show run records, captured logs and running containers. |
 | `jail project list` / `create [NAME]` / `delete NAME [--purge-state]` | Manage projects. In a terminal, `create` runs the guided setup. Without `--purge-state`, `delete` keeps the project's state, and creating a project of that name again reuses it (its sessions, sign-ins and project-only MCP servers); jail says so when it does. `--purge-state` also deletes the project's home dir and uv volume. |
@@ -405,12 +427,15 @@ The image has uv and no system Python. uv downloads the Python version a Python 
 | `~/.config/jail/mcp.json` | The MCP servers every project gets. |
 | `~/.config/jail/skills/` | The skills every project gets, mounted read-only at `~/.agents/skills`. |
 | `~/.config/jail/projects/<name>/mcp.json` | MCP servers only this project gets (optional). |
+| `~/.config/jail/projects/<name>/brief.md` | Project brief shown to agents through the context bundle. |
+| `~/.config/jail/projects/<name>/notes/` | Project notes shown to agents through the context bundle. |
 | `~/.config/jail/projects/<name>/home/` | Mounted as `/home/jail`. Mode `0700`. |
 | `.../home/.pi/agent/models.json` | pi's own provider file, for providers jail doesn't manage (optional). jail never writes it. |
 | `.../home/.pi/agent/mcp.json` | Generated from the MCP definitions on every launch. |
 | `.../home/.pi/agent/` (other files) | pi's sessions, settings, per-repo trust and `/login` credentials. |
 | `.../home/.claude/`, `.../home/.claude.json` | Claude Code's sessions, settings, per-repo trust, own MCP servers and sign-in. |
 | `.../home/.jail/claude-mcp.json` | Generated from the MCP definitions on every launch. |
+| `.../home/.jail/context.md` | Generated brief and recent notes bundle. |
 | `.../home/.agents/skills/` | Where the shared skills dir is mounted; `.claude/skills` links to it. Anything left in it on the host is hidden in the sandbox. |
 | `~/.config/jail/runs/<id>.json` and `.log` | Metadata for each run, and its captured output. |
 | `~/.config/jail/projects/<name>/named-sessions.json` | Names bound to sessions in that project. |

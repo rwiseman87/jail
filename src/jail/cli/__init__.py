@@ -4,7 +4,18 @@ from __future__ import annotations
 
 import click
 
-from jail.cli import common, doctor, endpoints, launch, manage, mcp, observability, sessions, skills
+from jail.cli import (
+    common,
+    context,
+    doctor,
+    endpoints,
+    launch,
+    manage,
+    mcp,
+    observability,
+    sessions,
+    skills,
+)
 from jail.paths import load_environment
 
 
@@ -27,6 +38,7 @@ def cli(ctx: click.Context) -> None:
 
 for _command in (
     *manage.COMMANDS,
+    *context.COMMANDS,
     *endpoints.COMMANDS,
     *mcp.COMMANDS,
     *skills.COMMANDS,

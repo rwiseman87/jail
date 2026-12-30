@@ -63,6 +63,18 @@ class Paths:
         """The project's own MCP servers, added to the shared ones. Outside the home."""
         return self.project_dir(project) / "mcp.json"
 
+    def brief_file(self, project: str) -> Path:
+        """The project brief, host-managed and read-only to agents via the context bundle."""
+        return self.project_dir(project) / "brief.md"
+
+    def notes_dir(self, project: str) -> Path:
+        """Host-managed project notes. The sandbox never mounts this dir directly."""
+        return self.project_dir(project) / "notes"
+
+    def context_file(self, project: str) -> Path:
+        """The rendered brief and notes bundle generated in the project home on every launch."""
+        return self.generated_dir(project) / "context.md"
+
     def mcp_hash(self, project: str, agent: str) -> Path:
         """sha256 of the MCP file jail last generated for agent, to detect outside edits."""
         return self.project_dir(project) / f".{agent}-mcp.sha256"
