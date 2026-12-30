@@ -14,6 +14,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +44,7 @@ from jail.mcp import (
     validation_reasons,
 )
 from jail.paths import Paths
+from jail.sessions import SessionError, SessionInfo, new_session_id
 
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
 PI_MCP_SCHEMA = "https://pi.dev/schemas/mcp.schema.json"
@@ -196,6 +198,15 @@ def _check_provider(entry: ProviderEntry, ctx: DoctorContext) -> list[Check]:
 # --- sessions ----------------------------------------------------------------
 
 
+def _pi_header(path: Path) -> dict[str, Any]:
+    try:
+        with path.open(encoding="utf-8") as handle:
+            header = json.loads(handle.readline())
+    except OSError, ValueError:
+        return {}
+    return header if isinstance(header, dict) else {}
+
+
 def has_pi_sessions(pi_agent_dir: Path, start_dir: Path) -> bool:
     """True if pi has saved sessions for start_dir (matched on each session's header)."""
     root = pi_agent_dir / "sessions"
@@ -205,14 +216,60 @@ def has_pi_sessions(pi_agent_dir: Path, start_dir: Path) -> bool:
         files = sorted(group.glob("*.jsonl")) if group.is_dir() else []
         if not files:
             continue
-        try:
-            with files[0].open(encoding="utf-8") as handle:
-                header = json.loads(handle.readline())
-        except OSError, ValueError:
-            continue
-        if isinstance(header, dict) and header.get("cwd") == str(start_dir):
+        if _pi_header(files[0]).get("cwd") == str(start_dir):
             return True
     return False
+
+
+def list_pi_sessions(pi_agent_dir: Path) -> list[SessionInfo]:
+    root = pi_agent_dir / "sessions"
+    if not root.is_dir():
+        return []
+    sessions: list[SessionInfo] = []
+    for path in root.rglob("*.jsonl"):
+        header = _pi_header(path)
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        session_id = header.get("id") or header.get("sessionId") or path.stem
+        sessions.append(
+            SessionInfo(
+                agent="pi",
+                id=str(session_id),
+                path=path,
+                cwd=header.get("cwd") if isinstance(header.get("cwd"), str) else None,
+                updated=stat.st_mtime,
+                size=stat.st_size,
+            )
+        )
+    return sorted(sessions, key=lambda s: s.updated, reverse=True)
+
+
+def fork_pi_session(session: SessionInfo) -> SessionInfo:
+    new_id = new_session_id()
+    target = session.path.parent / f"{session.path.stem}-{new_id[:8]}.jsonl"
+    lines = session.path.read_text(encoding="utf-8").splitlines(keepends=True)
+    if not lines:
+        raise SessionError(f"session {session.id} is empty")
+    try:
+        header = json.loads(lines[0])
+    except ValueError:
+        raise SessionError(f"session {session.id} has an unreadable header") from None
+    if isinstance(header, dict):
+        header["id"] = new_id
+        header["timestamp"] = datetime.now(UTC).isoformat(timespec="seconds")
+        lines[0] = json.dumps(header, separators=(",", ":")) + "\n"
+    target.write_text("".join(lines), encoding="utf-8")
+    stat = target.stat()
+    return SessionInfo(
+        agent="pi",
+        id=new_id,
+        path=target,
+        cwd=session.cwd,
+        updated=stat.st_mtime,
+        size=stat.st_size,
+    )
 
 
 # --- MCP ---------------------------------------------------------------------
@@ -318,6 +375,15 @@ class PiAgent(AgentSpec):
 
     def has_sessions(self, paths: Paths, project: str, start_dir: Path) -> bool:
         return has_pi_sessions(agent_dir(paths, project), start_dir)
+
+    def sessions(self, paths: Paths, project: str) -> list[SessionInfo]:
+        return list_pi_sessions(agent_dir(paths, project))
+
+    def resume_session_args(self, ctx: LaunchContext, session: SessionInfo) -> tuple[str, ...]:
+        return ("--session", ctx.container_path(session.path))
+
+    def fork_session(self, paths: Paths, project: str, session: SessionInfo) -> SessionInfo:
+        return fork_pi_session(session)
 
     def mcp_config(self, definition: Definition) -> dict[str, Any]:
         return to_pi(definition)

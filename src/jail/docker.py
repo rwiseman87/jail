@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import os
 import secrets
 import subprocess
 from collections.abc import Mapping, Sequence
@@ -16,7 +15,7 @@ from dataclasses import dataclass
 from importlib.resources import files
 from importlib.resources.abc import Traversable
 from pathlib import Path
-from typing import Literal, NoReturn
+from typing import Literal
 
 from jail.config import Agent, Resources
 from jail.mounts import ResolvedMount
@@ -62,6 +61,10 @@ class RunPlan:
     name_suffix: str
     # The shared skills dir, mounted read-only at SKILLS_TARGET; None for doctor probes.
     skills_dir: Path | None
+    # Identifier shared with the local run record and the container's jail.run label.
+    run_id: str = ""
+    # True for real runs: keep the container after exit long enough to capture its logs.
+    recorded: bool = False
 
 
 def new_name_suffix() -> str:
@@ -92,13 +95,17 @@ def bind_mount_arg(source: Path, target: Path | str, readonly: bool) -> str:
 
 def build_run_argv(plan: RunPlan) -> list[str]:
     """`docker run` argv. Env values for `env_names` come from the docker process env."""
-    argv = [DOCKER, "run", "--rm", "--init", "--interactive"]
+    argv = [DOCKER, "run"]
+    if not plan.recorded:
+        argv.append("--rm")
+    argv += ["--init", "--interactive"]
     if plan.tty:
         argv.append("--tty")
     argv += [
         "--name", container_name(plan),
         "--label", f"{LABEL_PROJECT}={plan.project}",
         "--label", f"{LABEL_AGENT}={plan.agent or 'shell'}",
+        *(["--label", f"jail.run={plan.run_id}"] if plan.recorded else []),
         # Hostnames may not contain "_"; container and volume names may.
         "--hostname", "jail-" + plan.project.replace("_", "-"),
         "--user", f"{plan.uid}:{plan.gid}",
@@ -258,6 +265,72 @@ def kill_container(name: str) -> bool:
     return result.returncode == 0
 
 
-def exec_docker(argv: Sequence[str], env: Mapping[str, str]) -> NoReturn:
-    """Replace this process with docker so signals and the TTY go straight to it."""
-    os.execvpe(DOCKER, list(argv), dict(env))  # noqa: S606
+def exec_docker(argv: Sequence[str], env: Mapping[str, str]) -> int:
+    """Run docker attached to this terminal and return its exit code.
+
+    Docker keeps the container after exit so jail can capture its logs; the
+    caller removes it afterwards. Jail stays in front to record the outcome.
+    """
+    try:
+        return subprocess.run(list(argv), env=dict(env), check=False).returncode
+    except KeyboardInterrupt:
+        return 130
+
+
+def list_containers() -> list[dict[str, str]]:
+    """Running containers that jail started, from their Docker labels."""
+    result = subprocess.run(
+        [
+            DOCKER,
+            "ps",
+            "--filter",
+            "label=jail.project",
+            "--format",
+            "{{json .}}",
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        raise DockerError(result.stderr.strip() or "docker ps failed")
+    containers: list[dict[str, str]] = []
+    for line in result.stdout.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict):
+            containers.append({str(k): str(v) for k, v in item.items()})
+    return containers
+
+
+def container_logs(name: str) -> str:
+    """Combined stdout/stderr of a container; empty if it cannot be read."""
+    result = subprocess.run(
+        [DOCKER, "logs", name],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return ""
+    return result.stdout + result.stderr
+
+
+def remove_container(name: str) -> bool:
+    """Force-remove a container by name. False if docker is unavailable."""
+    try:
+        result = subprocess.run(
+            [DOCKER, "rm", "--force", name],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=30,
+        )
+    except FileNotFoundError, subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0

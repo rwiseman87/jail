@@ -25,6 +25,7 @@ from jail.interactive import Prompter, QuestionaryPrompter
 from jail.mcp import McpError
 from jail.mounts import MountError
 from jail.paths import Environment
+from jail.sessions import SessionError
 
 DOMAIN_ERRORS = (
     ConfigError,
@@ -34,6 +35,7 @@ DOMAIN_ERRORS = (
     McpError,
     AgentError,
     UnsafePathError,
+    SessionError,
 )
 
 

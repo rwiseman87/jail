@@ -20,6 +20,7 @@ from jail.config import ACCOUNT_ENDPOINT, Endpoint
 from jail.fsutil import write_or_remove
 from jail.mcp import Definition, render, write_flag_file
 from jail.paths import Paths
+from jail.sessions import SessionError, SessionInfo, new_session_id
 
 CLAUDE_LOCK = "claude-code.json"
 # Baked into the image (see Dockerfile): discovers the model, then runs claude.
@@ -97,6 +98,72 @@ def has_claude_sessions(config_dir: Path, start_dir: Path) -> bool:
     return transcripts.is_dir() and any(transcripts.glob("*.jsonl"))
 
 
+def _claude_cwd(path: Path) -> str | None:
+    try:
+        with path.open(encoding="utf-8") as handle:
+            for _, line in zip(range(30), handle, strict=False):
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(entry, dict) and isinstance(entry.get("cwd"), str):
+                    return str(entry["cwd"])
+    except OSError:
+        return None
+    return None
+
+
+def list_claude_sessions(config_dir: Path) -> list[SessionInfo]:
+    root = config_dir / "projects"
+    if not root.is_dir():
+        return []
+    sessions: list[SessionInfo] = []
+    for path in root.rglob("*.jsonl"):
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        sessions.append(
+            SessionInfo(
+                agent="claude",
+                id=path.stem,
+                path=path,
+                cwd=_claude_cwd(path),
+                updated=stat.st_mtime,
+                size=stat.st_size,
+            )
+        )
+    return sorted(sessions, key=lambda s: s.updated, reverse=True)
+
+
+def fork_claude_session(session: SessionInfo) -> SessionInfo:
+    if not session.path.exists():
+        raise SessionError(f"session {session.id} no longer exists")
+    new_id = new_session_id()
+    target = session.path.parent / f"{new_id}.jsonl"
+    text = session.path.read_text(encoding="utf-8").replace(session.id, new_id)
+    lines: list[str] = []
+    for line in text.splitlines():
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            lines.append(line)
+            continue
+        if isinstance(entry, dict) and "sessionId" in entry:
+            entry["sessionId"] = new_id
+        lines.append(json.dumps(entry, separators=(",", ":")))
+    target.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    stat = target.stat()
+    return SessionInfo(
+        agent="claude",
+        id=new_id,
+        path=target,
+        cwd=session.cwd,
+        updated=stat.st_mtime,
+        size=stat.st_size,
+    )
+
+
 # --- MCP ---------------------------------------------------------------------
 
 
@@ -141,6 +208,15 @@ class ClaudeAgent(AgentSpec):
 
     def has_sessions(self, paths: Paths, project: str, start_dir: Path) -> bool:
         return has_claude_sessions(claude_dir(paths, project), start_dir)
+
+    def sessions(self, paths: Paths, project: str) -> list[SessionInfo]:
+        return list_claude_sessions(claude_dir(paths, project))
+
+    def resume_session_args(self, ctx: LaunchContext, session: SessionInfo) -> tuple[str, ...]:
+        return ("--resume", session.id)
+
+    def fork_session(self, paths: Paths, project: str, session: SessionInfo) -> SessionInfo:
+        return fork_claude_session(session)
 
     def mcp_config(self, definition: Definition) -> dict[str, Any]:
         return to_claude(definition)

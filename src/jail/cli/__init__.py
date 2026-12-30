@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import click
 
-from jail.cli import common, doctor, endpoints, launch, manage, mcp, skills
+from jail.cli import common, doctor, endpoints, launch, manage, mcp, observability, sessions, skills
 from jail.paths import load_environment
 
 
@@ -31,6 +31,8 @@ for _command in (
     *mcp.COMMANDS,
     *skills.COMMANDS,
     *doctor.COMMANDS,
+    *observability.COMMANDS,
+    *sessions.COMMANDS,
     *launch.commands(),
 ):
     cli.add_command(_command)

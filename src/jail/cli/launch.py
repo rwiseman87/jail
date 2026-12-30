@@ -37,6 +37,7 @@ from jail.docker import (
     DockerError,
     RunPlan,
     build_run_argv,
+    container_logs,
     context_hash,
     docker_available,
     exec_docker,
@@ -44,6 +45,7 @@ from jail.docker import (
     image_problems,
     new_name_suffix,
     read_image_files,
+    remove_container,
     uv_volume_name,
 )
 from jail.hostenv import MissingEnvError, resolve_pass_env
@@ -54,6 +56,7 @@ from jail.interactive import (
     choose_session,
     choose_start_mount,
 )
+from jail.locks import ProjectLockError, project_lock
 from jail.mcp import Definition, UnmanagedMcpError, load_project_definition, without_unset
 from jail.mounts import (
     MountError,
@@ -65,6 +68,15 @@ from jail.mounts import (
     resolve_mounts,
 )
 from jail.paths import Environment
+from jail.runs import RunRecord, new_run_id, now_iso, save_run, write_run_log
+from jail.sessions import (
+    NamedSession,
+    SessionError,
+    lookup_named,
+    save_named,
+    validate_name,
+)
+from jail.sessions import now_iso as session_now_iso
 
 # `jail run` and bare `jail`: the config's default_agent.
 DEFAULT_AGENT: Literal["default"] = "default"
@@ -172,6 +184,7 @@ def _launch(
     agent_args: Sequence[str],
     prompter: Prompter | None,
     endpoint: str | None = None,
+    session_name: str | None = None,
 ) -> None:
     """Start the sandbox running an agent, or bash when agent is None (`jail shell`)."""
     if prompter is not None and project_name is None and env.project_override is None:
@@ -218,18 +231,39 @@ def _launch(
         endpoint_files.append((each, offered, selected))
     for left, key in left_out.items():
         click.echo(f"jail: leaving out endpoint {left}: {key} not set", err=True)
+    named_entry: NamedSession | None = None
+    before_ids: set[tuple[str, str]] = set()
+    if session_name is not None:
+        if spec is None:
+            raise SessionError("--session is only for an agent run")
+        validate_name(session_name)
+        named_entry = lookup_named(env.paths.project_dir(name), session_name, spec.name)
+        before_ids = {(s.agent, s.id) for s in spec.sessions(env.paths, name)}
     if spec is None:
         command: tuple[str, ...] = ("bash",)
     else:
-        ask_session = (
-            prompter is not None
-            and not agent_args
-            and spec.has_sessions(env.paths, name, start_dir)
-        )
-        session_args = (
-            spec.session_args(choose_session(prompter)) if ask_session and prompter else ()
-        )
         context = LaunchContext(env, name, project, definition, run_endpoint)
+        if session_name is not None and named_entry is not None:
+            target_session = next(
+                (s for s in spec.sessions(env.paths, name) if s.id == named_entry.session_id),
+                None,
+            )
+            if target_session is None:
+                raise SessionError(
+                    f"named session {session_name!r} points to a missing {spec.name} session "
+                    f"({named_entry.session_id})"
+                )
+            session_args: tuple[str, ...] = spec.resume_session_args(context, target_session)
+        else:
+            ask_session = (
+                prompter is not None
+                and session_name is None
+                and not agent_args
+                and spec.has_sessions(env.paths, name, start_dir)
+            )
+            session_args = (
+                spec.session_args(choose_session(prompter)) if ask_session and prompter else ()
+            )
         command = spec.command(context, [*session_args, *agent_args])
     pass_values = resolve_pass_env(project.pass_env_for(run_agent), env.host_env)
     # The keys this run's endpoints and MCP servers reference, forwarded by name
@@ -239,6 +273,7 @@ def _launch(
     if definition is not None:
         extra_vars |= {v for a in agents for v in definition.env_vars_for(a)}
     extra_names = sorted(v for v in extra_vars - set(pass_values) if not is_reserved_env(v))
+    run_id = new_run_id()
     plan = RunPlan(
         image=config.image,
         project=name,
@@ -256,6 +291,8 @@ def _launch(
         tty=sys.stdin.isatty() and sys.stdout.isatty(),
         command=command,
         name_suffix=new_name_suffix(),
+        run_id=run_id,
+        recorded=True,
         skills_dir=env.paths.skills_dir,
     )
     argv = build_run_argv(plan)
@@ -266,12 +303,65 @@ def _launch(
         return
     _preflight(env, config)
     common.create_project_state(env, name)
-    # Every agent's MCP file on every launch, so `jail shell` sees them too.
-    for each in specs():
-        each.write_mcp(env.paths, name, definition)
-    for each, offered, selected in endpoint_files:
-        each.write_endpoints(env.paths, name, offered, selected)
-    exec_docker(argv, {**env.host_env, **pass_values})
+    container = f"jail-{name}-{plan.name_suffix}"
+    record = RunRecord(
+        id=run_id,
+        started_at=now_iso(),
+        project=name,
+        agent=run_agent or "shell",
+        endpoint=run_endpoint if run_agent is not None else None,
+        session=session_name,
+        workdir=str(start_dir),
+        mounts=[{"path": str(m.path), "mode": "ro" if m.readonly else "rw"} for m in mounts],
+        env_names=[*pass_values, *extra_names],
+        image=config.image,
+        container=container,
+        command=list(command),
+    )
+    try:
+        with project_lock(env.paths.project_dir(name), name):
+            # Every agent's MCP file on every launch, so `jail shell` sees them too.
+            for each in specs():
+                each.write_mcp(env.paths, name, definition)
+            for each, offered, selected in endpoint_files:
+                each.write_endpoints(env.paths, name, offered, selected)
+            save_run(env.paths.home, record)
+            started = False
+            try:
+                started = True
+                result = exec_docker(argv, {**env.host_env, **pass_values})
+                exit_code = 0 if result is None else int(result)
+            finally:
+                record.finished_at = now_iso()
+                record.exit_code = locals().get("exit_code", 130)
+                if started and isinstance(locals().get("result"), int):
+                    captured = container_logs(container)
+                    if captured:
+                        write_run_log(env.paths.home, run_id, captured)
+                    remove_container(container)
+                if session_name is not None and spec is not None and named_entry is None:
+                    new = [
+                        s
+                        for s in spec.sessions(env.paths, name)
+                        if (s.agent, s.id) not in before_ids
+                    ]
+                    if new:
+                        chosen = new[0]
+                        save_named(
+                            env.paths.project_dir(name),
+                            session_name,
+                            NamedSession(
+                                name=session_name,
+                                agent=spec.name,
+                                session_id=chosen.id,
+                                created_at=session_now_iso(),
+                            ),
+                        )
+                save_run(env.paths.home, record)
+    except ProjectLockError as exc:
+        raise DockerError(str(exc)) from None
+    if exit_code != 0:
+        raise SystemExit(exit_code)
 
 
 def _run_options[F: Callable[..., Any]](func: F) -> F:
@@ -291,6 +381,15 @@ def _run_options[F: Callable[..., Any]](func: F) -> F:
     return common.project_option(func)
 
 
+def _session_option[F: Callable[..., Any]](func: F) -> F:
+    return click.option(
+        "--session",
+        "session_name",
+        metavar="NAME",
+        help="Resume the named session, or create one and bind the name after the run.",
+    )(func)
+
+
 def _endpoint_option[F: Callable[..., Any]](func: F) -> F:
     return click.option(
         "--endpoint",
@@ -303,6 +402,7 @@ def _endpoint_option[F: Callable[..., Any]](func: F) -> F:
 @click.command()
 @_run_options
 @_endpoint_option
+@_session_option
 @click.argument("agent_args", nargs=-1, type=click.UNPROCESSED)
 @click.pass_obj
 def run(
@@ -312,6 +412,7 @@ def run(
     workdir: Path | None,
     dry_run: bool,
     endpoint: str | None,
+    session_name: str | None,
     agent_args: tuple[str, ...],
 ) -> None:
     """Start the default agent (default_agent in the config) in the sandbox.
@@ -330,6 +431,7 @@ def run(
         agent_args,
         prompter,
         endpoint,
+        session_name,
     )
 
 
@@ -358,6 +460,7 @@ def agent_command(spec: AgentSpec) -> click.Command:
         workdir: Path | None,
         dry_run: bool,
         endpoint: str | None,
+        session_name: str | None,
         agent_args: tuple[str, ...],
     ) -> None:
         prompter = common.interactive_prompter()
@@ -371,10 +474,12 @@ def agent_command(spec: AgentSpec) -> click.Command:
             agent_args,
             prompter,
             endpoint,
+            session_name,
         )
 
     callback: Callable[..., Any] = click.pass_obj(launch_agent)
     callback = click.argument("agent_args", nargs=-1, type=click.UNPROCESSED)(callback)
+    callback = _session_option(callback)
     callback = _endpoint_option(callback)
     callback = _run_options(callback)
     help_text = (

@@ -28,6 +28,8 @@ See [docs/threat-model.md](docs/threat-model.md) for what the sandbox does and d
 - [Endpoints](#endpoints)
 - [MCP servers](#mcp-servers)
 - [Skills](#skills)
+- [Sessions](#sessions)
+- [Runs and observability](#runs-and-observability)
 - [Python and uv in the sandbox](#python-and-uv-in-the-sandbox)
 - [Commands](#commands)
 - [Files and state](#files-and-state)
@@ -321,6 +323,48 @@ One skills dir, `~/.config/jail/skills/<skill>/SKILL.md` (`jail skills path`), i
 - **Agent-only skills:** pi's `~/.pi/agent/skills` in a project home stays pi-only. If `~/.claude/skills` is a real directory instead of the link, its skills are Claude Code-only and the shared ones are not visible to Claude Code. `jail doctor` lists both cases, and skills left in a project home's own `.agents/skills`, which the shared dir now hides.
 - Your host's `~/.pi`, `~/.agents` and `~/.claude` are not visible in the sandbox.
 
+## Sessions
+
+jail can list, search, name, fork and prune the sessions each agent saves in the
+project home. Session names are stored per project in the jail home, outside the
+sandbox.
+
+```sh
+jail session list
+jail session search "failing test"
+jail session name auth pi:abcd1234
+jail session fork auth --name auth-alt
+jail session prune --older-than 30
+jail pi --session auth
+```
+
+`jail pi --session NAME` (and `jail claude` / `jail run`) resumes the named
+session if it exists; otherwise the name is bound to the new session after the
+run. References may be a session id, an unambiguous id prefix, or a name. Use
+`--agent pi|claude` to disambiguate sessions from both agents.
+
+A project home is shared by its runs, so only one run per project can be active
+at a time. A second run fails with a clear message instead of corrupting the
+project's session and settings files.
+
+## Runs and observability
+
+Every real launch writes a metadata-only record under
+`$JAIL_HOME/runs/<id>.json` (project, agent, endpoint, mounts, env variable names,
+image, exit code and timestamps; never env values or prompts) and captures the
+container output to `<id>.log` when it exits.
+
+```sh
+jail history [--json] [-n 20]
+jail logs [RUN_ID]
+jail ps
+jail last
+```
+
+`jail history` lists recent runs; `jail logs` prints the latest run's captured
+output or the run with the given id/prefix. `jail ps` lists currently running
+jail containers from their Docker labels.
+
 ## Python and uv in the sandbox
 
 The image has uv and no system Python. uv downloads the Python version a Python project needs on first use.
@@ -344,6 +388,8 @@ The image has uv and no system Python. uv downloads the Python version a Python 
 | `jail endpoint list` / `add NAME --url URL [--key VAR] [--model ID] [--only AGENT]` / `use NAME [--agent AGENT]` / `remove NAME` | Manage the endpoints, and which one each agent of a project uses by default. |
 | `jail mcp add` / `remove NAME` / `list` / `path` / `edit` / `import [--agent pi] [--from FILE] [--replace]` | Manage the shared MCP servers, or a project's own with `-P NAME`. |
 | `jail skills path` / `list` | Locate or list the shared skills dir. |
+| `jail session list` / `search QUERY` / `name NAME REF` / `unname NAME` / `fork REF [--name NAME]` / `prune [--older-than DAYS] --yes` | Manage saved sessions and session names. |
+| `jail history` / `logs [RUN_ID]` / `ps` / `last` | Show run records, captured logs and running containers. |
 | `jail project list` / `create [NAME]` / `delete NAME [--purge-state]` | Manage projects. In a terminal, `create` runs the guided setup. Without `--purge-state`, `delete` keeps the project's state, and creating a project of that name again reuses it (its sessions, sign-ins and project-only MCP servers); jail says so when it does. `--purge-state` also deletes the project's home dir and uv volume. |
 | `jail mount list` / `add PATH [--ro]` / `remove PATH` | Manage the dirs a project mounts on every run. |
 | `jail build [--no-cache] [--pull]` | Build the image (pi and Claude Code) for your uid/gid. |
@@ -366,6 +412,9 @@ The image has uv and no system Python. uv downloads the Python version a Python 
 | `.../home/.claude/`, `.../home/.claude.json` | Claude Code's sessions, settings, per-repo trust, own MCP servers and sign-in. |
 | `.../home/.jail/claude-mcp.json` | Generated from the MCP definitions on every launch. |
 | `.../home/.agents/skills/` | Where the shared skills dir is mounted; `.claude/skills` links to it. Anything left in it on the host is hidden in the sandbox. |
+| `~/.config/jail/runs/<id>.json` and `.log` | Metadata for each run, and its captured output. |
+| `~/.config/jail/projects/<name>/named-sessions.json` | Names bound to sessions in that project. |
+| `~/.config/jail/projects/<name>/.lock` | Per-project lock held while a run is active. |
 | Docker volume `jail-<hash>-<name>-uv` | Mounted at `/opt/uv`: managed Pythons, uv cache, uv tools. |
 | `.venv-jail/` in your repos | Linux venvs created by uv in the sandbox. |
 

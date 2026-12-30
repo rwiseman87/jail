@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from jail.config import ACCOUNT_ENDPOINT, Agent, Endpoint, Project
 from jail.mcp import Definition, McpError
 from jail.paths import CONTAINER_HOME, Environment, Paths
+from jail.sessions import SessionInfo
 
 Status = Literal["OK", "WARN", "FAIL"]
 Check = tuple[Status, str]
@@ -171,6 +172,18 @@ class AgentSpec(ABC):
     def session_args(self, choice: SessionChoice) -> tuple[str, ...]:
         """Agent arguments for the launcher's session choice."""
         return {"new": (), "continue": ("--continue",), "resume": ("--resume",)}[choice]
+
+    def sessions(self, paths: Paths, project: str) -> list[SessionInfo]:
+        """All saved sessions for this agent in this project, newest first."""
+        return []
+
+    def resume_session_args(self, ctx: LaunchContext, session: SessionInfo) -> tuple[str, ...]:
+        """Arguments that resume one specific session."""
+        raise AgentError(f"{self.label} cannot resume a specific session")
+
+    def fork_session(self, paths: Paths, project: str, session: SessionInfo) -> SessionInfo:
+        """Create a separate copy of session with a new id and return it."""
+        raise AgentError(f"{self.label} cannot fork sessions")
 
     @abstractmethod
     def mcp_config(self, definition: Definition) -> dict[str, Any]:
