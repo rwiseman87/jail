@@ -46,6 +46,16 @@ class Paths:
         """The skills every project gets, mounted read-only at SKILLS_TARGET."""
         return self.home / "skills"
 
+    @property
+    def global_brief_file(self) -> Path:
+        """The brief every project's context bundle starts with. Outside every home."""
+        return self.home / "brief.md"
+
+    @property
+    def global_notes_dir(self) -> Path:
+        """Notes every project's context bundle includes. Outside every home."""
+        return self.home / "notes"
+
     def project_dir(self, project: str) -> Path:
         return self.home / "projects" / project
 

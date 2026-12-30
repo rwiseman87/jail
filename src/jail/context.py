@@ -1,4 +1,8 @@
-"""Project brief, notes, and the context bundle generated for every run."""
+"""Briefs, notes, and the context bundle generated for every run.
+
+Each project's bundle starts with the global brief and notes, which every
+project shares, followed by the project's own.
+"""
 
 from __future__ import annotations
 
@@ -17,21 +21,13 @@ Describe the project's goal, current status, conventions, and important constrai
 Both agents get this file through the generated context bundle.
 """
 
+GLOBAL_BRIEF_TEMPLATE = """# Global brief
+
+Instructions for every project: how you work, conventions, and preferences.
+Both agents get this file at the top of every project's context bundle.
+"""
+
 NOTE_LIMIT = 20
-
-
-def context_bundle(paths: Paths, project: str, max_notes: int = NOTE_LIMIT) -> str:
-    """Render the brief and recent notes into one markdown file."""
-    sections: list[str] = [f"# Project context: {project}"]
-    brief_text = (read_text_lenient(paths.brief_file(project)) or "").strip()
-    sections.append("## Brief\n\n" + (brief_text or "_No project brief yet._"))
-    notes = recent_notes(paths, project, limit=max_notes)
-    if notes:
-        body = "\n\n".join(f"### {stamp}\n\n{text.strip()}" for stamp, _, text in notes)
-    else:
-        body = "_No project notes yet._"
-    sections.append("## Notes\n\n" + body)
-    return "\n\n".join(sections) + "\n"
 
 
 def read_text_lenient(path: Path) -> str | None:
@@ -44,6 +40,35 @@ def read_text_lenient(path: Path) -> str | None:
         return None
 
 
+def _notes_section(title: str, notes: list[tuple[str, Path, str]]) -> str:
+    body = "\n\n".join(f"### {stamp}\n\n{text.strip()}" for stamp, _, text in notes)
+    return f"## {title}\n\n{body}"
+
+
+def context_bundle(paths: Paths, project: str, max_notes: int = NOTE_LIMIT) -> str:
+    """Render the global and project briefs and recent notes into one markdown file.
+
+    The global sections are left out while they are empty, and an unedited global
+    brief template counts as empty; the project ones always appear, so an agent can
+    tell there is no project brief yet.
+    """
+    sections: list[str] = [f"# Project context: {project}"]
+    global_brief = (read_text_lenient(paths.global_brief_file) or "").strip()
+    if global_brief and global_brief != GLOBAL_BRIEF_TEMPLATE.strip():
+        sections.append("## Global brief\n\n" + global_brief)
+    global_notes = recent_notes(paths.global_notes_dir, limit=max_notes)
+    if global_notes:
+        sections.append(_notes_section("Global notes", global_notes))
+    brief = (read_text_lenient(paths.brief_file(project)) or "").strip()
+    sections.append("## Project brief\n\n" + (brief or "_No project brief yet._"))
+    project_notes = recent_notes(paths.notes_dir(project), limit=max_notes)
+    if project_notes:
+        sections.append(_notes_section("Project notes", project_notes))
+    else:
+        sections.append("## Project notes\n\n_No project notes yet._")
+    return "\n\n".join(sections) + "\n"
+
+
 def write_context(paths: Paths, project: str) -> Path:
     """Write the context bundle outside the project home, for its read-only mount."""
     target = paths.context_file(project)
@@ -51,19 +76,12 @@ def write_context(paths: Paths, project: str) -> Path:
     return target
 
 
-def _note_files(paths: Paths, project: str) -> list[Path]:
-    root = paths.notes_dir(project)
+def recent_notes(root: Path, limit: int = NOTE_LIMIT) -> list[tuple[str, Path, str]]:
+    """The notes in root, newest first: (timestamp-ish filename, path, text)."""
     if not root.is_dir():
         return []
-    return sorted(root.glob("*.md"), key=lambda path: path.name, reverse=True)
-
-
-def recent_notes(
-    paths: Paths, project: str, limit: int = NOTE_LIMIT
-) -> list[tuple[str, Path, str]]:
-    """Newest notes first: (timestamp-ish filename, path, text)."""
     notes: list[tuple[str, Path, str]] = []
-    for path in _note_files(paths, project):
+    for path in sorted(root.glob("*.md"), key=lambda path: path.name, reverse=True):
         text = read_text_lenient(path)
         if text is None:
             continue
@@ -78,12 +96,11 @@ def _slug(text: str, limit: int = 32) -> str:
     return slug[:limit].rstrip("-") or "note"
 
 
-def add_note(paths: Paths, project: str, text: str) -> Path:
-    """Store one timestamped note. The filename sorts chronologically."""
+def add_note(root: Path, text: str) -> Path:
+    """Store one timestamped note in root. The filename sorts chronologically."""
     content = text.strip()
     if not content:
         raise ConfigError("note text is empty")
-    root = paths.notes_dir(project)
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     path = root / f"{stamp}-{_slug(content)}-{secrets.token_hex(2)}.md"
@@ -91,5 +108,8 @@ def add_note(paths: Paths, project: str, text: str) -> Path:
     return path
 
 
-def brief_template(project: str) -> str:
+def brief_template(project: str | None) -> str:
+    """The new brief's text: the global brief's for project None."""
+    if project is None:
+        return GLOBAL_BRIEF_TEMPLATE
     return BRIEF_TEMPLATE.format(project=project)

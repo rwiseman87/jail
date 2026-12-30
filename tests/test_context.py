@@ -6,6 +6,7 @@ from typing import Any
 from click.testing import Result
 
 from jail.context import context_bundle
+from jail.paths import Paths
 
 
 def _ok(result: Result) -> str:
@@ -98,3 +99,52 @@ def test_context_bundle_limits_notes_and_handles_empty_projects(
         __import__("jail.paths", fromlist=["Paths"]).Paths(home=jail_home), "default"
     )
     assert "No project brief yet" in empty
+
+
+def test_global_brief_and_notes_start_every_projects_bundle(
+    run_cli: Any, jail_home: Path, launched: list[list[str]]
+) -> None:
+    _ok(run_cli("init"))
+    (jail_home / "brief.md").write_text("Always use uv.\n", encoding="utf-8")
+    _ok(run_cli("note", "add", "--global", "prefer", "small", "commits"))
+    _ok(run_cli("note", "add", "project", "only", "note"))
+
+    assert "small commits" in _ok(run_cli("note", "list", "-g"))
+    assert "small commits" not in _ok(run_cli("note", "list"))
+    assert _ok(run_cli("note", "path", "--global")).strip() == str(jail_home / "notes")
+    assert _ok(run_cli("brief", "show", "--global")) == "Always use uv.\n"
+    assert _ok(run_cli("brief", "path", "-g")).strip() == str(jail_home / "brief.md")
+
+    _ok(run_cli("run"))
+    text = (jail_home / "projects/default/context.md").read_text(encoding="utf-8")
+    order = ["## Global brief", "Always use uv.", "## Global notes", "prefer small commits",
+             "## Project brief", "## Project notes", "project only note"]  # fmt: skip
+    positions = [text.index(part) for part in order]
+    assert positions == sorted(positions), text
+
+
+def test_global_context_is_left_out_while_empty_and_flags_conflict(
+    run_cli: Any, jail_home: Path
+) -> None:
+    _ok(run_cli("init"))
+    bundle = context_bundle(Paths(home=jail_home), "default")
+    assert "Global" not in bundle and "No project brief yet" in bundle
+
+    both = run_cli("note", "list", "--global", "-P", "default")
+    assert both.exit_code == 2 and "not both" in both.output
+    missing = run_cli("brief", "show", "--global")
+    assert missing.exit_code == 1 and "jail brief edit --global" in missing.output
+    assert "no notes in the global context" in _ok(run_cli("note", "list", "--global"))
+
+    output = _ok(run_cli("brief", "edit", "--global"))
+    assert str(jail_home / "brief.md") in output
+    assert "Global brief" in (jail_home / "brief.md").read_text()
+    assert "Global" not in context_bundle(Paths(home=jail_home), "default")
+
+
+def test_global_writes_keep_the_jail_home_private(
+    run_cli: Any, jail_home: Path
+) -> None:
+    jail_home.chmod(0o755)
+    _ok(run_cli("note", "add", "--global", "first", "note"))
+    assert jail_home.stat().st_mode & 0o777 == 0o700
