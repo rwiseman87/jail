@@ -17,6 +17,8 @@ from jail.docker import uv_volume_name
 
 SECRET = "fake-test-key-value"
 EXTENSION = "/opt/jail/pi-discover-models.ts"
+PI_CONTEXT = ["--append-system-prompt", "/home/jail/.jail/context.md"]
+CLAUDE_CONTEXT = ["--append-system-prompt-file", "/home/jail/.jail/context.md"]
 
 
 class CliRunnerFn(Protocol):
@@ -99,7 +101,10 @@ def test_run_mounts_only_what_it_should(
     assert skills in argv, "one skills dir for every project, read-only"
     assert "UNSLOTH_API_KEY" in argv and SECRET not in output, "keys pass by name only"
     assert ".git" not in output, "jail never mounts, overlays or names .git"
-    assert _after_image(argv) == ["pi", "--extension", EXTENSION]
+    bundle = jail_home / "projects/default/context.md"
+    context = f"type=bind,src={bundle},dst=/home/jail/.jail/context.md,readonly"
+    assert context in argv, "the brief and notes bundle, read-only"
+    assert _after_image(argv) == ["pi", "--extension", EXTENSION, *PI_CONTEXT]
 
     _ok(run_cli("mount", "add", "~/code", "--ro"))
     argv = _argv(_ok(run_cli("pi", "--dry-run", "--", "-p", "hi")))
@@ -130,12 +135,15 @@ def test_agents_get_their_own_keys_and_endpoints(run_cli: CliRunnerFn, jail_home
     assert "UNSLOTH_API_KEY" in pi and "UNSLOTH_API_KEY" not in claude, "only pi uses custom"
     argv = _argv(_ok(run_cli("claude", "--dry-run", "--endpoint", "custom", extra_env=keys)))
     settings = "/home/jail/.jail/claude-endpoint.json"
-    assert _after_image(argv) == ["jail-claude", "--settings", settings]
+    assert _after_image(argv) == ["jail-claude", *CLAUDE_CONTEXT, "--settings", settings]
     assert "UNSLOTH_API_KEY" in _forwarded(argv), "the endpoint's key, by name"
     assert "no endpoint 'lab'" in run_cli("claude", "--dry-run", "--endpoint", "lab").output
 
     _edit_config(jail_home, lambda d: d.update(default_agent="claude"))
-    assert _after_image(_argv(_ok(run_cli("run", "--dry-run", extra_env=keys)))) == ["jail-claude"]
+    assert _after_image(_argv(_ok(run_cli("run", "--dry-run", extra_env=keys)))) == [
+        "jail-claude",
+        *CLAUDE_CONTEXT,
+    ]
 
 
 def test_endpoint_commands(run_cli: CliRunnerFn, jail_home: Path) -> None:

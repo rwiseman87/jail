@@ -19,7 +19,7 @@ from jail.agents.base import AgentError, AgentSpec, Check, DoctorContext, Launch
 from jail.config import ACCOUNT_ENDPOINT, Endpoint
 from jail.fsutil import write_or_remove
 from jail.mcp import Definition, render, write_flag_file
-from jail.paths import Paths
+from jail.paths import CONTEXT_TARGET, Paths
 from jail.sessions import SessionError, SessionInfo, new_session_id
 
 CLAUDE_LOCK = "claude-code.json"
@@ -237,7 +237,9 @@ class ClaudeAgent(AgentSpec):
     def command(self, ctx: LaunchContext, args: Sequence[str]) -> tuple[str, ...]:
         # The launcher takes claude's own arguments; it reads --settings to
         # discover the endpoint's model, then runs claude with them unchanged.
-        argv = [LAUNCHER]
+        # The read-only brief and notes. Claude Code records the system prompt on a
+        # session's first request, so a resumed session keeps the bundle it started with.
+        argv = [LAUNCHER, "--append-system-prompt-file", CONTEXT_TARGET]
         if ctx.endpoint != ACCOUNT_ENDPOINT:
             argv += [
                 "--settings",

@@ -18,6 +18,8 @@ DEFAULT_JAIL_HOME = Path("~/.config/jail")
 CONTAINER_HOME = "/home/jail"
 # Where Paths.skills_dir is mounted: the skills dir both agents load.
 SKILLS_TARGET = f"{CONTAINER_HOME}/.agents/skills"
+# Where Paths.context_file is mounted read-only: the brief and notes bundle.
+CONTEXT_TARGET = f"{CONTAINER_HOME}/.jail/context.md"
 
 
 @dataclass(frozen=True)
@@ -72,7 +74,13 @@ class Paths:
         return self.project_dir(project) / "notes"
 
     def context_file(self, project: str) -> Path:
-        """The rendered brief and notes bundle generated in the project home on every launch."""
+        """The brief and notes bundle rendered on every launch. Outside the home, so no
+        sandbox can change it; mounted read-only at CONTEXT_TARGET.
+        """
+        return self.project_dir(project) / "context.md"
+
+    def context_mount_point(self, project: str) -> Path:
+        """The empty file in the project home that CONTEXT_TARGET is mounted over."""
         return self.generated_dir(project) / "context.md"
 
     def mcp_hash(self, project: str, agent: str) -> Path:

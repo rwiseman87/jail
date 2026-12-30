@@ -19,7 +19,13 @@ from jail.agents import specs
 from jail.agents.base import AgentError, AgentSpec
 from jail.config import Config, ConfigError, Endpoint, Project, load_config
 from jail.docker import DockerError
-from jail.fsutil import UnsafePathError, atomic_write_text, ensure_private_dir, require_within
+from jail.fsutil import (
+    UnsafePathError,
+    atomic_write_text,
+    ensure_private_dir,
+    require_not_dir,
+    require_within,
+)
 from jail.hostenv import MissingEnvError
 from jail.interactive import Prompter, QuestionaryPrompter
 from jail.mcp import McpError
@@ -79,6 +85,14 @@ def create_project_state(env: Environment, name: str) -> None:
     shared = paths.shared_skills_dir(name)
     require_within(shared, home)
     shared.mkdir(parents=True, exist_ok=True)
+    # The context bundle is mounted over this file; an empty one keeps Docker from
+    # creating it, root-owned, itself.
+    mount_point = paths.context_mount_point(name)
+    require_within(mount_point, home)
+    require_not_dir(mount_point)
+    mount_point.parent.mkdir(parents=True, exist_ok=True)
+    if not mount_point.is_file():
+        mount_point.touch()
     for spec in specs():
         if spec.shared_skills_link is None:
             continue

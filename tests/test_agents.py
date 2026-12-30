@@ -131,11 +131,16 @@ def test_claude_command_layers_the_endpoint_and_mcp_config(tmp_path: Path) -> No
     # --mcp-config is one argument, so Claude Code can't take the prompt as a config file.
     assert CLAUDE.command(context, ["explain this repo"]) == (
         "jail-claude",
+        "--append-system-prompt-file", "/home/jail/.jail/context.md",
         "--settings", "/home/jail/.jail/claude-endpoint.json",
         "--mcp-config=/home/jail/.jail/claude-mcp.json",
         "explain this repo",
     )  # fmt: skip
-    assert CLAUDE.command(LaunchContext(env, "p", Project(), None), []) == ("jail-claude",)
+    assert CLAUDE.command(LaunchContext(env, "p", Project(), None), []) == (
+        "jail-claude",
+        "--append-system-prompt-file",
+        "/home/jail/.jail/context.md",
+    )
 
 
 def test_sessions_are_found_per_agent(tmp_path: Path) -> None:

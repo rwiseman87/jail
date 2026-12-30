@@ -6,7 +6,7 @@ import click
 
 from jail.cli import common
 from jail.config import ConfigError
-from jail.context import add_note, brief_template, recent_notes
+from jail.context import add_note, brief_template, read_text_lenient, recent_notes
 from jail.paths import Environment
 
 
@@ -23,12 +23,14 @@ def brief_show(env: Environment, project_name: str | None) -> None:
     config = common.load(env)
     project, _ = common.resolve_project(env, config, project_name)
     path = env.paths.brief_file(project)
-    try:
-        click.echo(path.read_text(encoding="utf-8"), nl=False)
-    except FileNotFoundError:
+    text = read_text_lenient(path)
+    if text is None:
+        if path.exists():
+            raise ConfigError(f"can't read {path}")
         raise ConfigError(
             f"project {project!r} has no brief yet; run `jail brief edit -P {project}`"
-        ) from None
+        )
+    click.echo(text, nl=False)
 
 
 @brief_group.command(name="edit")

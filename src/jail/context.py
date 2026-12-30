@@ -7,6 +7,7 @@ import secrets
 from datetime import UTC, datetime
 from pathlib import Path
 
+from jail.config import ConfigError
 from jail.fsutil import atomic_write_text
 from jail.paths import Paths
 
@@ -20,13 +21,9 @@ NOTE_LIMIT = 20
 
 
 def context_bundle(paths: Paths, project: str, max_notes: int = NOTE_LIMIT) -> str:
-    """Render the brief and recent notes into one read-only-by-convention markdown file."""
+    """Render the brief and recent notes into one markdown file."""
     sections: list[str] = [f"# Project context: {project}"]
-    brief = paths.brief_file(project)
-    try:
-        brief_text = brief.read_text(encoding="utf-8").strip()
-    except FileNotFoundError:
-        brief_text = ""
+    brief_text = (read_text_lenient(paths.brief_file(project)) or "").strip()
     sections.append("## Brief\n\n" + (brief_text or "_No project brief yet._"))
     notes = recent_notes(paths, project, limit=max_notes)
     if notes:
@@ -37,10 +34,20 @@ def context_bundle(paths: Paths, project: str, max_notes: int = NOTE_LIMIT) -> s
     return "\n\n".join(sections) + "\n"
 
 
+def read_text_lenient(path: Path) -> str | None:
+    """A brief or note's text, or None if it can't be read. Bytes that aren't UTF-8
+    become U+FFFD, so one badly encoded file never stops a launch.
+    """
+    try:
+        return path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+
+
 def write_context(paths: Paths, project: str) -> Path:
-    """Write the context bundle into the project home's generated dir."""
+    """Write the context bundle outside the project home, for its read-only mount."""
     target = paths.context_file(project)
-    atomic_write_text(target, context_bundle(paths, project), within=paths.project_home(project))
+    atomic_write_text(target, context_bundle(paths, project), within=paths.project_dir(project))
     return target
 
 
@@ -57,9 +64,8 @@ def recent_notes(
     """Newest notes first: (timestamp-ish filename, path, text)."""
     notes: list[tuple[str, Path, str]] = []
     for path in _note_files(paths, project):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
+        text = read_text_lenient(path)
+        if text is None:
             continue
         notes.append((path.stem, path, text))
         if len(notes) >= limit:
@@ -76,7 +82,7 @@ def add_note(paths: Paths, project: str, text: str) -> Path:
     """Store one timestamped note. The filename sorts chronologically."""
     content = text.strip()
     if not content:
-        raise ValueError("note text is empty")
+        raise ConfigError("note text is empty")
     root = paths.notes_dir(project)
     root.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")

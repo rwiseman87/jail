@@ -43,7 +43,7 @@ from jail.mcp import (
     render,
     validation_reasons,
 )
-from jail.paths import Paths
+from jail.paths import CONTEXT_TARGET, Paths
 from jail.sessions import SessionError, SessionInfo, new_session_id
 
 PI_PACKAGE = "@earendil-works/pi-coding-agent"
@@ -430,7 +430,12 @@ class PiAgent(AgentSpec):
     def command(self, ctx: LaunchContext, args: Sequence[str]) -> tuple[str, ...]:
         # pi reads models.json and mcp.json from the project home itself; the
         # extension adds the models of providers that do not list any.
-        return ("pi", "--extension", DISCOVERY_EXTENSION, *args)
+        # --append-system-prompt reads a path's contents: the read-only brief and notes.
+        return (
+            "pi", "--extension", DISCOVERY_EXTENSION,
+            "--append-system-prompt", CONTEXT_TARGET,
+            *args,
+        )  # fmt: skip
 
     def doctor(self, ctx: DoctorContext) -> list[Check]:
         models = models_file(ctx.env.paths, ctx.project_name)

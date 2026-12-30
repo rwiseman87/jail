@@ -35,6 +35,7 @@ PLAN = RunPlan(
     command=("pi", "--version"),
     name_suffix="abc123",
     skills_dir=Path("/state/skills"),
+    context_file=Path("/state/projects/default/context.md"),
 )
 
 
@@ -58,6 +59,8 @@ def test_run_argv_golden() -> None:
         "--mount", "type=bind,src=/state/projects/default/home,dst=/home/jail",
         "--mount", "type=volume,src=jail-0123abcd-default-uv,dst=/opt/uv",
         "--mount", "type=bind,src=/state/skills,dst=/home/jail/.agents/skills,readonly",
+        "--mount",
+        "type=bind,src=/state/projects/default/context.md,dst=/home/jail/.jail/context.md,readonly",
         "--mount", "type=bind,src=/Users/me/code,dst=/Users/me/code",
         "--mount", "type=bind,src=/Users/me/notes,dst=/Users/me/notes,readonly",
         "--workdir", "/Users/me/code",

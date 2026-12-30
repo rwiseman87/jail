@@ -326,10 +326,17 @@ One skills dir, `~/.config/jail/skills/<skill>/SKILL.md` (`jail skills path`), i
 
 ## Project context
 
-Each project can have a brief and timestamped notes, managed on the host and
-rendered into `~/.jail/context.md` inside the sandbox on every launch. Agents
-can read the brief and notes there, but cannot change the copies in the jail
-home.
+Each project can have a brief and timestamped notes, managed on the host. On
+every launch jail renders them, with the 20 newest notes, into one file outside
+the project home and mounts it read-only at `~/.jail/context.md`. Claude Code
+gets it through `--append-system-prompt-file` and pi through
+`--append-system-prompt`, so both agents start with it in their system prompt.
+An agent can read the file but not change it.
+
+Claude Code records a session's system prompt when the session starts, so a
+resumed Claude Code session keeps the brief and notes it started with. Start a
+new session to pick up later edits. Running an agent by hand in `jail shell`
+skips the flag, but the file is still there to read.
 
 ```sh
 jail brief edit -P work      # create/edit brief.md in $EDITOR

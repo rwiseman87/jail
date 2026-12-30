@@ -19,7 +19,7 @@ from typing import Literal
 
 from jail.config import Agent, Resources
 from jail.mounts import ResolvedMount
-from jail.paths import CONTAINER_HOME, SKILLS_TARGET
+from jail.paths import CONTAINER_HOME, CONTEXT_TARGET, SKILLS_TARGET
 
 DOCKER = "docker"
 # uv state (managed Pythons, cache, tools) lives on a per-project named volume:
@@ -65,6 +65,8 @@ class RunPlan:
     run_id: str = ""
     # True for real runs: keep the container after exit long enough to capture its logs.
     recorded: bool = False
+    # The project's context bundle, mounted read-only at CONTEXT_TARGET; None for probes.
+    context_file: Path | None = None
 
 
 def new_name_suffix() -> str:
@@ -123,6 +125,9 @@ def build_run_argv(plan: RunPlan) -> list[str]:
     if plan.skills_dir is not None:
         # Read-only: an agent must not change skills that every project loads.
         argv += ["--mount", bind_mount_arg(plan.skills_dir, SKILLS_TARGET, readonly=True)]
+    if plan.context_file is not None:
+        # Read-only: an agent must not change the brief and notes later runs read.
+        argv += ["--mount", bind_mount_arg(plan.context_file, CONTEXT_TARGET, readonly=True)]
     for mount in plan.mounts:
         argv += ["--mount", bind_mount_arg(mount.path, mount.path, mount.readonly)]
     argv += ["--workdir", str(plan.workdir), "--env", f"HOME={CONTAINER_HOME}"]

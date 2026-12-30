@@ -154,7 +154,7 @@ def test_session_question_uses_each_agents_sessions(
     transcripts.mkdir(parents=True)
     (transcripts / "s1.jsonl").write_text("{}\n")
     result, _ = launch("claude", "--dry-run", "-P", "default", script=answers)
-    assert _argv(result)[-2:] == ["jail-claude", "--continue"]
+    assert _argv(result)[-2:] == ["/home/jail/.jail/context.md", "--continue"]
 
 
 def test_new_project_wizard_end_to_end(launch: Launch, host_home: Path, jail_home: Path) -> None:
@@ -201,7 +201,12 @@ def test_launcher_offers_to_import_an_unmanaged_pi_mcp_json(
     )
     assert result.exit_code == 0, result.output
     assert "not managed by jail yet" in prompter.messages[0]
-    assert executed[0][-2:] == ["jail-claude", "--mcp-config=/home/jail/.jail/claude-mcp.json"]
+    assert executed[0][-4:] == [
+        "jail-claude",
+        "--append-system-prompt-file",
+        "/home/jail/.jail/context.md",
+        "--mcp-config=/home/jail/.jail/claude-mcp.json",
+    ]
     assert "FS_TOKEN" in executed[0], "the imported servers' keys reach this first run"
     assert "GH_TOKEN" not in executed[0], "a pi-only server's key stays out of Claude Code"
 

@@ -295,6 +295,7 @@ def _launch(
         run_id=run_id,
         recorded=True,
         skills_dir=env.paths.skills_dir,
+        context_file=env.paths.context_file(name),
     )
     argv = build_run_argv(plan)
     if notice:
