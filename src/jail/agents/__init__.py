@@ -1,6 +1,6 @@
 """The coding agents jail can run, keyed by name.
 
-To add an agent, see "Adding a harness" in the README.
+To add an agent, see "Add an agent" in docs/development.md.
 `test_agent_is_registered_everywhere` in `tests/test_agents.py` names any
 registration point that was missed.
 """

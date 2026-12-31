@@ -78,6 +78,10 @@ def to_claude_settings(endpoint: Endpoint) -> dict[str, Any]:
     }
     if endpoint.model is not None:
         env.update(dict.fromkeys(MODEL_VARS, endpoint.model))
+    if endpoint.context_window is not None:
+        # Otherwise Claude Code assumes 1M for a model id it doesn't recognize
+        # and never compacts before the server's limit.
+        env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] = str(endpoint.context_window)
     extra = dict(endpoint.claude)
     env.update(extra.pop("env", {}))
     # Settings files can't reference variables, so the helper prints the forwarded

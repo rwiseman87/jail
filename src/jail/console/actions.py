@@ -226,6 +226,7 @@ def endpoint_save(env: Environment, data: dict[str, Any]) -> dict[str, Any]:
         _optional_text(data, "model"),
         cast(list[Agent], agents),
         _flag(data, "replace"),
+        data.get("context_window"),
     )
     return {"name": name}
 

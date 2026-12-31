@@ -16,3 +16,7 @@ src/jail/image/.staging.*
 
 # Linux venv created by uv inside the jail sandbox (UV_PROJECT_ENVIRONMENT)
 .venv-jail/
+
+# Personal Claude Code settings and local git worktrees
+.claude/settings.local.json
+.worktrees/

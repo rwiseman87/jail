@@ -55,6 +55,14 @@ def test_invalid_configs(project: dict[str, Any], message: str) -> None:
         validate_document(doc)
 
 
+@pytest.mark.parametrize("window", [0, -1, True, "65536", 65536.0])
+def test_endpoint_context_window_must_be_a_positive_integer(window: object) -> None:
+    endpoint = {"url": "http://lab:1", "context_window": window}
+    data = {"version": 2, "endpoints": {"lab": endpoint}, "projects": {"default": {}}}
+    with pytest.raises(ConfigError, match="context_window"):
+        validate_document(tomlkit.parse(tomlkit.dumps(data)))
+
+
 def test_edits_keep_comments_and_refuse_invalid_results(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
     path.write_text(TEMPLATE)

@@ -135,7 +135,7 @@ function endpointInfo(state, name) {
   if (name === 'account') return { name, url: 'own sign-in · no endpoint key forwarded', missing: false };
   const endpoint = (state.endpoints || []).find((item) => item.name === name);
   if (!endpoint) return { name, url: 'missing endpoint', missing: true };
-  return { name, url: endpoint.url, missing: Boolean(endpoint.key && !endpoint.key_set), model: endpoint.model };
+  return { name, url: endpoint.url, missing: Boolean(endpoint.key && !endpoint.key_set), model: endpoint.model, contextWindow: endpoint.context_window };
 }
 
 function overviewTab(ctx, project) {
@@ -147,7 +147,7 @@ function overviewTab(ctx, project) {
     const info = endpointInfo(state, project.agents[agent].endpoint);
     return h('div', { class: 'route' },
       h('div', { class: 'route-agent' }, h('span', {}, agentLabel(agent)), h('span', {}, `${info.name} →`)),
-      h('p', { class: 'route-note' }, `${info.url}${info.model ? ` · ${info.model}` : ''}${info.missing ? ' · key not set' : ''}`),
+      h('p', { class: 'route-note' }, `${info.url}${info.model ? ` · ${info.model}` : ''}${info.contextWindow ? ` · ${info.contextWindow} tokens` : ''}${info.missing ? ' · key not set' : ''}`),
     );
   };
   return [

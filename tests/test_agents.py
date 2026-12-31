@@ -11,7 +11,7 @@ import pytest
 from jail.agents import REGISTRY, image_file_names, specs
 from jail.agents.base import AgentSpec, DoctorContext, LaunchContext, served_models
 from jail.agents.claude import MANAGED_SETTINGS, MODEL_VARS, settings_file, to_claude_settings
-from jail.agents.pi import agent_dir, endpoints_file, read_providers
+from jail.agents.pi import agent_dir, endpoints_file, read_providers, to_pi_endpoints
 from jail.catalog import skills_in, unshared_skills
 from jail.cli import cli
 from jail.config import ACCOUNT_ENDPOINT, AGENTS, AgentSettings, Endpoint, Project
@@ -98,6 +98,21 @@ def test_one_endpoint_converts_for_each_agent(tmp_path: Path) -> None:
     assert set(to_claude_settings(pinned)["env"][var] for var in MODEL_VARS) == {"m"}
     CLAUDE.write_endpoints(paths, "p", {"custom": endpoint}, ACCOUNT_ENDPOINT)
     assert not settings_file(paths, "p").exists()
+
+
+def test_context_window_reaches_both_agents() -> None:
+    endpoint = Endpoint(url="http://lab:1", context_window=65536)
+    assert to_pi_endpoints({"lab": endpoint}, "lab")["providers"]["lab"]["contextWindow"] == 65536
+    assert to_claude_settings(endpoint)["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "65536"
+    # The settings only one agent has still win.
+    tuned = endpoint.model_copy(
+        update={
+            "pi": {"contextWindow": 32768},
+            "claude": {"env": {"CLAUDE_CODE_MAX_CONTEXT_TOKENS": "32768"}},
+        }
+    )
+    assert to_pi_endpoints({"lab": tuned}, "lab")["providers"]["lab"]["contextWindow"] == 32768
+    assert to_claude_settings(tuned)["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "32768"
 
 
 def test_jail_claude_sets_the_same_model_vars() -> None:

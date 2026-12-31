@@ -154,6 +154,7 @@ def test_console_snapshot_and_actions_never_expose_values(console: ConsoleClient
         url="http://host.docker.internal:8080",
         key="LAB_KEY",
         model=None,
+        context_window=65536,
         agents=["pi", "claude"],
         replace=False,
     )
@@ -197,6 +198,7 @@ def test_console_snapshot_and_actions_never_expose_values(console: ConsoleClient
     state = json.loads(raw_state)
     endpoint = next(item for item in state["endpoints"] if item["name"] == "lab")
     assert endpoint["key"] == "LAB_KEY" and endpoint["key_set"] is True
+    assert endpoint["context_window"] == 65536
     assert state["projects"][0]["env"] == [{"name": "GIT_AUTHOR_NAME", "set": True}]
     assert {"name": "EXTRA", "set": True} in state["projects"][0]["pass_env"]
     server = state["mcp"]["shared"][0]
@@ -219,6 +221,12 @@ def test_console_actions_validate_and_detect_conflicts(console: ConsoleClient) -
     assert status == 400
     assert "sensitive path" in result["error"]
 
+    endpoint = {"name": "lab", "url": "http://host.docker.internal:8080", "key": "LAB_KEY"}
+    status, result = console.act(
+        "endpoint/save", **endpoint, context_window="65536", agents=["pi"], replace=False
+    )
+    assert status == 400
+    assert "context_window" in result["error"]
     status, result = console.act(
         "endpoint/save",
         name="lab",

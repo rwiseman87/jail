@@ -15,6 +15,7 @@ function openEndpointDialog(ctx, existing) {
   const url = textInput({ value: existing?.url || '', placeholder: 'http://host.docker.internal:8888', required: true });
   const key = textInput({ value: existing?.key || '', placeholder: 'UNSLOTH_API_KEY' });
   const model = textInput({ value: existing?.model || '', placeholder: 'leave blank to use the loaded model' });
+  const contextWindow = textInput({ value: existing?.context_window ?? '', type: 'number', min: '1', step: '1', placeholder: 'each agent’s default' });
   const agents = agentChecks(existing?.agents);
   formDialog({
     title: isEdit ? `Edit ${existing.name}` : 'Add endpoint',
@@ -28,6 +29,7 @@ function openEndpointDialog(ctx, existing) {
         h('div', { class: 'full' }, field('URL', url, 'No /v1: pi gets <url>/v1, Claude Code gets <url>. Servers on this Mac use host.docker.internal.')),
         field('Key variable', key, 'Name of the host variable, never the key. Leave blank for a keyless server.'),
         field('Model', model, 'Optional. Without it, agents use whichever model the server has loaded.'),
+        field('Context window · tokens', contextWindow, 'Optional. The context length the server loads the model with; both agents compact before it.'),
       ),
     ],
     onSubmit: () => act('endpoint/save', {
@@ -35,6 +37,7 @@ function openEndpointDialog(ctx, existing) {
       url: url.value.trim(),
       key: key.value.trim() || null,
       model: model.value.trim() || null,
+      context_window: contextWindow.value.trim() ? Number(contextWindow.value) : null,
       agents: agents.selected(),
       replace: isEdit,
     }),
@@ -60,6 +63,7 @@ export function renderEndpoints(ctx) {
       ),
       h('div', { class: 'server-meta' },
         h('span', { class: 'tag' }, `model: ${endpoint.model || 'loaded model'}`),
+        h('span', { class: 'tag' }, `context: ${endpoint.context_window ? `${endpoint.context_window} tokens` : 'default window'}`),
         endpoint.advanced.pi || endpoint.advanced.claude ? h('span', { class: 'tag' }, `advanced: ${[endpoint.advanced.pi ? 'pi' : null, endpoint.advanced.claude ? 'claude' : null].filter(Boolean).join(', ')}`) : null,
       ),
     ),

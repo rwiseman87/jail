@@ -1,4 +1,4 @@
-# jail configuration. See README.md in the jail repo for the full reference.
+# jail configuration. Every field is described in docs/reference/config.md in the jail repo.
 version = 2
 image = "jail:latest"
 default_project = "default"
@@ -23,6 +23,9 @@ extra_packages = []
 [endpoints.custom]
 url = "http://host.docker.internal:8888"
 key = "UNSLOTH_API_KEY"
+# The context length Studio loads the model with, so both agents compact
+# before it. Without it, pi assumes 128000 tokens and Claude Code 1M.
+# context_window = 65536
 
 [projects.default]
 # `jail run` always mounts the current dir read/write for that run.

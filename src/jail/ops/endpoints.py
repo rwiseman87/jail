@@ -29,6 +29,7 @@ def save_endpoint(
     model: str | None = None,
     agents: Sequence[Agent] = (),
     replace: bool = False,
+    context_window: int | None = None,
 ) -> Endpoint:
     """Add an endpoint, or with replace overwrite one of the same name.
 
@@ -44,8 +45,14 @@ def save_endpoint(
         model: A model id; without it the agents use whatever the server has loaded.
         agents: The agents that may use it (empty: every agent).
         replace: Overwrite an endpoint of the same name.
+        context_window: The context window in tokens the server runs its model with.
     """
-    data: dict[str, Any] = {"url": url, "key": key, "model": model}
+    data: dict[str, Any] = {
+        "url": url,
+        "key": key,
+        "model": model,
+        "context_window": context_window,
+    }
     if agents:
         data["agents"] = list(agents)
     existing = load_config(env.paths.config_file).endpoints.get(name)

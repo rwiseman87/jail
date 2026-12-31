@@ -101,6 +101,8 @@ def to_pi_endpoints(endpoints: Mapping[str, Endpoint], preferred: str) -> dict[s
         }
         if endpoint.model is not None:
             entry["model"] = endpoint.model
+        if endpoint.context_window is not None:
+            entry["contextWindow"] = endpoint.context_window
         providers[name] = {**entry, **endpoint.pi}
     return {"preferred": preferred if preferred in providers else None, "providers": providers}
 

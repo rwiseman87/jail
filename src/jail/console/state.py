@@ -202,6 +202,7 @@ def _endpoint(name: str, endpoint: Any, host_env: Mapping[str, str]) -> dict[str
         "key": endpoint.key,
         "key_set": None if endpoint.key is None else bool(host_env.get(endpoint.key)),
         "model": endpoint.model,
+        "context_window": endpoint.context_window,
         "agents": list(endpoint.agents),
         "advanced": {"pi": bool(endpoint.pi), "claude": bool(endpoint.claude)},
     }

@@ -13,7 +13,8 @@
  * - The provider entry is the template: every setting in it (`compat`,
  *   `headers`, ...) is kept, and its `modelOverrides` for a discovered id are
  *   merged into that model. Discovered models otherwise default to
- *   `reasoning: true`.
+ *   `reasoning: true`, and to the endpoint's `contextWindow` (jail's
+ *   `context_window`) or 128000.
  * - A new session starts on the project's endpoint for pi (`preferred`).
  * - If the session's model is a discovered one the server no longer serves
  *   (another model was loaded), the session switches to one it does.
@@ -28,6 +29,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 
 const DISCOVERABLE_APIS = new Set(["openai-completions", "openai-responses"]);
+const DEFAULT_CONTEXT_WINDOW = 128000;
 const TIMEOUT_MS = 5000;
 const VARIABLE = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/;
 
@@ -49,14 +51,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * `compat` (registered providers do not apply it to their models), then the
  * user's override for this id.
  */
-function discoveredModel(id: string, compat: unknown, override: unknown): Record<string, unknown> {
+function discoveredModel(
+	id: string,
+	contextWindow: number,
+	compat: unknown,
+	override: unknown,
+): Record<string, unknown> {
 	return {
 		id,
 		name: id,
 		reasoning: true,
 		input: ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-		contextWindow: 128000,
+		contextWindow,
 		maxTokens: 16384,
 		...(isRecord(compat) ? { compat } : {}),
 		...(isRecord(override) ? override : {}),
@@ -147,15 +154,16 @@ export default async function (pi: ExtensionAPI) {
 		}
 		if (ids.length === 0) problems.push(`jail: ${name} at ${provider.baseUrl} serves no loaded models`);
 		discovered.set(name, ids);
-		const { models: _models, model: _model, modelOverrides, ...settings } = provider;
+		const { models: _models, model: _model, modelOverrides, contextWindow, ...settings } = provider;
 		const overrides = isRecord(modelOverrides) ? modelOverrides : {};
+		const window = fromJail && typeof contextWindow === "number" ? contextWindow : DEFAULT_CONTEXT_WINDOW;
 		pi.registerProvider(name, {
 			...settings,
 			baseUrl: provider.baseUrl,
 			api: provider.api,
 			// pi shows a provider's models only when it has some key.
 			apiKey: typeof provider.apiKey === "string" ? provider.apiKey : "none",
-			models: ids.map((id) => discoveredModel(id, provider.compat, overrides[id])),
+			models: ids.map((id) => discoveredModel(id, window, provider.compat, overrides[id])),
 		} as Parameters<ExtensionAPI["registerProvider"]>[1]);
 	}
 

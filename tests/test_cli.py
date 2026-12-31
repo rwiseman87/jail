@@ -104,16 +104,22 @@ def test_endpoint_commands(run_cli: CliRunnerFn, jail_home: Path) -> None:
     default = load_config(jail_home / "config.toml").project("default")
     assert (default.endpoint_for("pi"), default.endpoint_for("claude")) == ("custom", "lab")
     listing = ok(run_cli("endpoint", "list"))
-    assert "lab  http://lab:1  LAB_KEY  loaded model  [claude]  (default for claude" in listing
+    assert (
+        "lab  http://lab:1  LAB_KEY  loaded model  default window  [claude]  (default for claude"
+        in listing
+    )
     assert "is not for pi" in run_cli("endpoint", "use", "lab", "--agent", "pi").output
     # --replace keeps the settings only one agent has (written with `jail config edit`).
     path = jail_home / "config.toml"
     doc = tomlkit.parse(path.read_text())
     doc["endpoints"]["lab"]["claude"] = {"env": {"API_TIMEOUT_MS": "600000"}}
     path.write_text(tomlkit.dumps(doc))
-    ok(run_cli(*add, "http://lab:2", "--replace"))
+    assert run_cli(*add, "http://lab:2", "--replace", "--context-window", "0").exit_code == 2
+    ok(run_cli(*add, "http://lab:2", "--replace", "--context-window", "65536"))
     lab = load_config(path).endpoints["lab"]
     assert lab.url == "http://lab:2" and lab.claude == {"env": {"API_TIMEOUT_MS": "600000"}}
+    assert lab.context_window == 65536
+    assert "loaded model  65536 tokens  [claude]" in ok(run_cli("endpoint", "list"))
     assert run_cli("endpoint", "remove", "lab").exit_code == 1, "still in use"
     ok(run_cli("endpoint", "use", "account", "--agent", "claude"))
     ok(run_cli("endpoint", "remove", "lab"))

@@ -65,6 +65,10 @@ class Endpoint(_Strict):
     key: EnvName | None = None
     # A model id to use. Without it, the agents use whatever the server has loaded.
     model: Annotated[str, Field(min_length=1)] | None = None
+    # The context window in tokens the server runs its model with (Unsloth
+    # Studio's context length, llama.cpp's -c). Without it, pi assumes 128000
+    # and Claude Code 1M for a model id it doesn't recognize.
+    context_window: Annotated[int, Field(gt=0, strict=True)] | None = None
     agents: Annotated[list[Agent], Field(min_length=1)] = Field(default_factory=lambda: [*AGENTS])
     # Settings only one agent has, merged into what that agent gets: pi's
     # provider entry, Claude Code's settings (`env` is merged key by key).

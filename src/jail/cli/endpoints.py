@@ -43,8 +43,11 @@ def endpoint_list(env: Environment, project_name: str | None) -> None:
     for endpoint_name, endpoint in config.endpoints.items():
         key = endpoint.key or "no key"
         model = endpoint.model or "loaded model"
+        window = (
+            f"{endpoint.context_window} tokens" if endpoint.context_window else "default window"
+        )
         agents = ", ".join(endpoint.agents)
-        line = f"{endpoint_name}  {endpoint.url}  {key}  {model}  [{agents}]"
+        line = f"{endpoint_name}  {endpoint.url}  {key}  {model}  {window}  [{agents}]"
         click.echo(line + users(endpoint_name))
 
 
@@ -60,6 +63,12 @@ def endpoint_list(env: Environment, project_name: str | None) -> None:
     help="The host variable that holds the key: its name, not the key.",
 )
 @click.option("--model", help="Model id to use (default: whatever the server has loaded).")
+@click.option(
+    "--context-window",
+    type=click.IntRange(min=1),
+    metavar="TOKENS",
+    help="The context window the server runs the model with (default: each agent's own guess).",
+)
 @click.option("--only", type=click.Choice(AGENTS), help="Only for one agent.")
 @click.option("--replace", is_flag=True, help="Overwrite an endpoint with the same name.")
 @click.pass_obj
@@ -69,6 +78,7 @@ def endpoint_add(
     url: str,
     key_var: str | None,
     model: str | None,
+    context_window: int | None,
     only: Agent | None,
     replace: bool,
 ) -> None:
@@ -78,7 +88,9 @@ def endpoint_add(
     [endpoints.NAME.claude] in the config (`jail config edit`).
     """
     agents = [only] if only is not None else []
-    endpoint = save_endpoint(env, endpoint_name, url, key_var, model, agents, replace)
+    endpoint = save_endpoint(
+        env, endpoint_name, url, key_var, model, agents, replace, context_window
+    )
     click.echo(f"added endpoint {endpoint_name} ({', '.join(endpoint.agents)})")
     click.echo(f"  make it a project's default with `jail endpoint use {endpoint_name}`")
 
